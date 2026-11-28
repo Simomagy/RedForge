@@ -192,6 +192,14 @@ It finds the game through `REDFORGE_GAME_DIR` (or `--game`). Paths start
 from the game folder and are `/`-separated, like
 `levels_3.rpf/levels/rdr3/interiors/van_farmhouse01_int.rpf/van_03_monster.ydr`.
 
+## AI assistants
+
+An AI agent with a shell can use RedForge too: [docs/AI_AGENTS.md](docs/AI_AGENTS.md)
+tells it how to find the game's files, which of RedForge's files it can write
+by hand (ymaps through XML, animations' keys, pause map drawings), the `rf`
+commands that turn them into game files, and the rules the game enforces.
+Point your assistant at it.
+
 ## Building from source
 
 With a recent stable Rust and a Vulkan driver:
