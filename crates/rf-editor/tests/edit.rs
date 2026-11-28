@@ -798,3 +798,72 @@ fn navmesh_made_across_cells() {
     assert!(!Arc::ptr_eq(&ed.navmesh(east).unwrap().root, &old_east));
     assert!(ed.apply_made_navmesh(made).is_err());
 }
+
+#[test]
+fn move_and_paste_into_an_interior() {
+    let Some(mut ed) = editor() else { return };
+    let val = ed.world.places().into_iter().find(|(n, _)| n == "Valentine").unwrap().1;
+    settle(&mut ed, val);
+
+    // An interior of the game drawn around, and the ymap entity nearest to it
+    // that can move (no LOD children, not an interior itself).
+    let (instance, _, _) = ed.interiors_around(Vec3::from(val)).into_iter().next().expect("an interior around");
+    let at = position(&ed, instance);
+    let mut ids: Vec<EntityId> = ed
+        .world
+        .visible()
+        .iter()
+        .map(|e| e.id)
+        .filter(|id| id.interior_entity == u32::MAX && *id != instance)
+        .collect();
+    ids.sort_by(|a, b| position(&ed, *a).distance(at).total_cmp(&position(&ed, *b).distance(at)));
+    let id = ids
+        .into_iter()
+        .find(|id| {
+            ed.select(vec![*id]);
+            ed.is_editable(*id)
+                && ed.entity_def(*id).is_some_and(|d| {
+                    d.u32("numChildren") == 0 && !rf_editor::placement::is_mlo_instance(d) && d.u64("id") != 0
+                })
+        })
+        .expect("an entity to move");
+    let archetype = ed.entity_def(id).unwrap().hash("archetypeName");
+    let guid = ed.entity_def(id).unwrap().u64("id");
+    let before = position(&ed, id);
+    let count = |ed: &Editor| lod::entities(&ed.map(id.node).unwrap().root).len();
+    let entities = count(&ed);
+
+    // Moved: out of its ymap, into the interior, where it was.
+    assert_eq!(ed.move_into_interior(&[id], instance), Ok(1));
+    let moved = ed.selection()[0];
+    assert_ne!(moved.interior_entity, u32::MAX);
+    assert_eq!(count(&ed), entities - 1);
+    let holder = EntityId { interior_entity: u32::MAX, ..moved };
+    assert!(rf_editor::placement::is_mlo_instance(ed.entity_def(holder).unwrap()), "the interior's own index followed");
+    let def = ed.entity_def(moved).unwrap();
+    assert_eq!((def.hash("archetypeName"), def.u64("id")), (archetype, guid));
+    assert!((ed.placement(moved).unwrap().position - before).length() < 1e-2);
+    ed.world.update(val, 12.0);
+    assert!((position(&ed, moved) - before).length() < 1e-2, "the world shows it where it was");
+    assert_eq!(ed.edited_types().len(), 1);
+    // Already there: nothing to do.
+    assert_eq!(ed.move_into_interior(&[moved], holder), Ok(0));
+    // An interior can't go in one.
+    assert!(ed.move_into_interior(&[holder], holder).is_err());
+    ed.undo();
+    assert_eq!(count(&ed), entities);
+    assert!(ed.edited_types().is_empty());
+
+    // Pasted into the interior chosen to place in.
+    ed.select(vec![id]);
+    ed.copy();
+    ed.place_interior = Some(instance);
+    ed.paste().unwrap();
+    let pasted = ed.selection()[0];
+    assert_eq!((pasted.node, pasted.entity), (instance.node, instance.entity));
+    assert_ne!(pasted.interior_entity, u32::MAX);
+    assert!((ed.placement(pasted).unwrap().position - before).length() < 1e-2);
+    assert_eq!(count(&ed), entities, "the copy isn't in the ymap");
+    ed.undo();
+    assert!(ed.edited_types().is_empty());
+}

@@ -101,7 +101,7 @@ editor** (the world map), the **Pause map** and the **Animation** editor
 | Shift at the start of a gizmo drag | Drag copies (Alt during a drag: ten times slower) |
 | Ctrl+Shift+D | Copy the selection as far again as the last drag (the next fence of a row) |
 | Arrows, Page Up / Down | Move the selection a snap step, or 10 cm (Shift: ten) |
-| Delete, Ctrl+D, Ctrl+X, Ctrl+C, Ctrl+V | Delete, duplicate, cut, copy, paste (into the ymap chosen in Project) |
+| Delete, Ctrl+D, Ctrl+X, Ctrl+C, Ctrl+V | Delete, duplicate, cut, copy, paste (into the ymap chosen in Project, or the interior chosen under Place in) |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S, Ctrl+O, Ctrl+E | Save the project's files, open a project, export the RedM resource |
 | Home | Look at the selection |
@@ -141,7 +141,11 @@ Find the object in **Objects** (beside Properties): the search matches names
 and the ytyps they're in, and the list narrows to props, drawable
 dictionaries, fragments or interiors. Click it, and its model follows the
 mouse on the map; a click places it in the ymap chosen under "Place in"
-(Q and E turn it, a right click stops).
+(Q and E turn it, a right click stops). Place in also lists the interiors
+placed in your ymaps: what's placed or pasted (Ctrl+V) there goes in the
+interior, in the room it lands in. For objects already placed, **Move into
+interior** in Hierarchy's right click menu takes them out of their ymap and
+into an interior around, where they are.
 
 ## Projects and RedM resources
 

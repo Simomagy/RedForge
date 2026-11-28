@@ -8,6 +8,17 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Move into interior**, in an object's right click menu in Hierarchy,
+  moves the selection into an interior: one placed in the project's ymaps or
+  one of the game's around, nearest first. The objects leave their ymap (or
+  another interior) and become the interior's own where they are, each in
+  the room it's in, in one undo step; every placed copy of that interior gets
+  them. Trees and bushes of the map's batches become objects of their own.
+- With an interior chosen under **Place in** (Objects), Ctrl+V pastes into
+  it, each object in the room it lands in: Ctrl+X, choose the interior,
+  Ctrl+V moves objects into it too.
+
 ## [2.9.0] - 2026-11-27
 
 ### Added

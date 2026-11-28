@@ -66,6 +66,34 @@ fn lod_group(lod_level: i64) -> &'static str {
     }
 }
 
+/// The interiors the selection can move into, nearest first: the ones placed
+/// in the project's ymaps, and the game's drawn around.
+fn move_into_interior_menu(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
+    let selection = editor.selection().to_vec();
+    let places: Vec<glam::Vec3> = selection.iter().filter_map(|id| editor.placement(*id)).map(|p| p.position).collect();
+    if places.is_empty() {
+        return;
+    }
+    let centre = places.iter().fold(glam::Vec3::ZERO, |a, p| a + *p) / places.len() as f32;
+    let interiors = editor.interiors_around(centre);
+    if interiors.is_empty() {
+        ui.label(RichText::new("No interior around: place one, or go near one").weak());
+        return;
+    }
+    for (instance, name, distance) in interiors.into_iter().take(15) {
+        // (the one it's all in already)
+        let here = selection
+            .iter()
+            .all(|s| s.interior_entity != u32::MAX && s.node == instance.node && s.entity == instance.entity);
+        let button = egui::Button::new(format!("{} {name}", icon::HOUSE)).shortcut_text(format!("{distance:.0} m"));
+        let tip = "Into its rooms where it is, out of its ymap; every placed copy of the interior gets it";
+        if ui.add_enabled(!here, button).on_hover_text(tip).clicked() {
+            tools.move_into_interior(editor, instance);
+            ui.close();
+        }
+    }
+}
+
 fn u32s(bag: &DataBag, name: &str) -> Vec<u32> {
     match bag.object(name) {
         Some(Value::U32s(v) | Value::Hashes(v)) => v.clone(),
@@ -257,6 +285,7 @@ impl Hierarchy {
                                     tools.delete(editor);
                                     ui.close();
                                 }
+                                ui.menu_button("Move into interior", |ui| move_into_interior_menu(ui, editor, tools));
                                 ui.separator();
                                 if ui.add(egui::Button::new("Edit in Blender").shortcut_text("Ctrl+B")).clicked() {
                                     tools.blender = true;

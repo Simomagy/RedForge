@@ -251,6 +251,12 @@ verified:
   then 184 for a second resource on the same server: zone 212 didn't load.
   `amv-bake` also reports rooms without a time cycle or probe, and entities
   without flags 0x180000.
+- **A prop inside an interior** belongs to the interior, not to a ymap: its
+  `CEntityDef` goes in the `CMloArchetypeDef`'s `entities`, in the
+  interior's own coordinates, and its index in that list goes in the
+  `attachedObjects` of the room it's in. In the app, **Move into interior**
+  (Hierarchy's right click menu) does all of it for props already placed,
+  and Objects' Place in, set to the interior, for new ones.
 - `rf from-xml` doesn't fix what Sollumz leaves out of interiors (MLO asset
   type −1, the portals' four unnamed floats). Adding the ytyp to a RedForge
   project does.

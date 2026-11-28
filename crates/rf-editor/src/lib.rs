@@ -1305,10 +1305,28 @@ impl Editor {
     /// ones after them (LOD parents; for interiors, rooms, portals and sets).
     /// Refuses entities with LOD children.
     pub fn delete_selected(&mut self) -> Result<(), String> {
+        let mut roots = HashMap::new();
+        self.remove_entities(&self.selection.clone(), &mut roots)?;
+        if !roots.is_empty() {
+            self.commit("Delete", roots.into_iter().collect(), Vec::new());
+        }
+        Ok(())
+    }
+
+    /// Removes entities from their files, as changed in `roots` (taken from
+    /// the open ones when not there yet): ymaps, the maps that point into
+    /// them by index, and their interiors' ytyps. Refuses entities with LOD
+    /// children, and ones that can't be edited. Returns, for each ymap that
+    /// lost entities, each old index's new one.
+    fn remove_entities(
+        &mut self,
+        ids: &[EntityId],
+        roots: &mut HashMap<DocKey, DataBag>,
+    ) -> Result<HashMap<u32, Vec<Option<u32>>>, String> {
         let mut by_map: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut by_interior: HashMap<(FileRef, usize), Vec<interior::Slot>> = HashMap::new();
         let mut instances: HashMap<u32, Vec<batches::InstanceRef>> = HashMap::new();
-        for id in &self.selection {
+        for id in ids {
             if !self.is_editable(*id) {
                 return Err("something selected can't be edited".into());
             }
@@ -1321,38 +1339,41 @@ impl Editor {
                 None => by_map.entry(id.node).or_default().push(id.entity),
             }
         }
-        let mut types: HashMap<FileRef, DataBag> = HashMap::new();
+        // (refused before anything changes)
+        for (name, removed) in &by_map {
+            let doc = self.map(*name).ok_or("map not open")?;
+            if let Some(i) = lod::with_children(&doc.root, removed) {
+                let archetype = lod::entities(&doc.root)[i as usize].as_ref().map_or(0, |d| d.hash("archetypeName"));
+                return Err(format!("{} has LOD children: delete them first", self.hashes.name(archetype)));
+            }
+        }
         for ((ytyp, archetype), slots) in by_interior {
-            let root = types.entry(ytyp).or_insert_with(|| (*self.types[&ytyp].root).clone());
+            let root = roots.entry(DocKey::Types(ytyp)).or_insert_with(|| (*self.types[&ytyp].root).clone());
             if let Some(Some(mlo)) = interior::archetypes_mut(root).and_then(|l| l.get_mut(archetype)) {
                 interior::remove(mlo, &slots);
             }
         }
-        let mut roots: HashMap<u32, DataBag> = HashMap::new();
         for (name, refs) in instances {
-            let mut root = (*self.maps[&name].root).clone();
-            batches::remove(&mut root, &refs, &self.batch_bounds());
-            roots.insert(name, root);
+            let root = roots.entry(DocKey::Map(name)).or_insert_with(|| (*self.maps[&name].root).clone());
+            batches::remove(root, &refs, &self.batch_bounds());
         }
+        let mut remaps = HashMap::new();
         for (name, mut removed) in by_map {
             removed.sort_unstable();
             removed.dedup();
-            let doc = self.map(name).ok_or("map not open")?;
-            if let Some(i) = lod::with_children(&doc.root, &removed) {
-                let archetype = lod::entities(&doc.root)[i as usize].as_ref().map_or(0, |d| d.hash("archetypeName"));
-                return Err(format!("{} has LOD children: delete them first", self.hashes.name(archetype)));
-            }
-            let mut root = roots.remove(&name).unwrap_or_else(|| (*doc.root).clone());
-            let r = lod::remove(&mut root, &removed);
-            roots.insert(name, root);
+            let root = roots.entry(DocKey::Map(name)).or_insert_with(|| (*self.maps[&name].root).clone());
+            let r = lod::remove(root, &removed);
             // Child maps point into this one by index.
             for child in self.world.child_maps(name) {
                 if self.open(child).is_err() {
                     continue;
                 }
-                let mut c = roots.remove(&child).unwrap_or_else(|| (*self.maps[&child].root).clone());
-                if lod::follow_parent_map(&mut c, &r.remap) {
-                    roots.insert(child, c);
+                let key = DocKey::Map(child);
+                let changed = roots.remove(&key);
+                let was_changed = changed.is_some();
+                let mut c = changed.unwrap_or_else(|| (*self.maps[&child].root).clone());
+                if lod::follow_parent_map(&mut c, &r.remap) || was_changed {
+                    roots.insert(key, c);
                 }
             }
             // The parents of removed entities in the parent map have fewer children.
@@ -1360,20 +1381,12 @@ impl Editor {
                 && let Some(parent) = self.world.parent_map(name)
                 && self.open(parent).is_ok()
             {
-                let mut p = roots.remove(&parent).unwrap_or_else(|| (*self.maps[&parent].root).clone());
-                lod::drop_children(&mut p, &r.parent_lost);
-                roots.insert(parent, p);
+                let root = roots.entry(DocKey::Map(parent)).or_insert_with(|| (*self.maps[&parent].root).clone());
+                lod::drop_children(root, &r.parent_lost);
             }
+            remaps.insert(name, r.remap);
         }
-        let changes = roots
-            .into_iter()
-            .map(|(k, v)| (DocKey::Map(k), v))
-            .chain(types.into_iter().map(|(k, v)| (DocKey::Types(k), v)))
-            .collect::<Vec<_>>();
-        if !changes.is_empty() {
-            self.commit("Delete", changes, Vec::new());
-        }
-        Ok(())
+        Ok(remaps)
     }
 
     /// Copies the selected entities, as standalone ones (no LOD links).
@@ -1495,7 +1508,15 @@ impl Editor {
     }
 
     /// Pastes copied entities where they were, into the target ymap.
+    /// With an interior to place in ([`Editor::place_interior`]), into that
+    /// interior instead, each in the room it's in.
     pub fn paste(&mut self) -> Result<(), String> {
+        if let Some(instance) = self.place_interior {
+            let defs = self.clipboard.clone();
+            let (key, root, ids) = self.add_to_interior(instance, defs)?;
+            self.commit("Paste", vec![(key, root)], ids);
+            return Ok(());
+        }
         let target = self.target_map()?;
         let mut root = (*self.maps[&target].root).clone();
         let list = lod::entities_mut(&mut root);
@@ -1533,6 +1554,86 @@ impl Editor {
         list
     }
 
+    /// The interiors objects can go in: the ones placed in the edited ymaps,
+    /// and the game's whose entities are drawn; each with its ymap's and its
+    /// archetype's names and how far it is from `from`, nearest first.
+    pub fn interiors_around(&self, from: glam::Vec3) -> Vec<(EntityId, String, f32)> {
+        let mut list: Vec<(EntityId, String, f32)> = Vec::new();
+        for (id, name) in self.placed_interiors() {
+            if let Some(p) = self.placement(id) {
+                list.push((id, name, p.position.distance(from)));
+            }
+        }
+        for e in self.world.visible() {
+            if e.id.interior_entity == u32::MAX || e.id.batch_instance().is_some() {
+                continue;
+            }
+            let id = EntityId { interior_entity: u32::MAX, ..e.id };
+            if list.iter().any(|(i, ..)| *i == id) {
+                continue;
+            }
+            let (Some(info), Some(file)) = (self.world.entity(id), self.world.map_file_name(id.node)) else { continue };
+            let at = glam::Vec3::new(info.transform[12], info.transform[13], info.transform[14]);
+            list.push((id, format!("{file} > {}", self.hashes.name(info.archetype)), at.distance(from)));
+        }
+        list.sort_by(|a, b| a.2.total_cmp(&b.2));
+        list
+    }
+
+    /// The interior an instance places (a `CMloInstanceDef` of a ymap): its
+    /// ymap and ytyp opened.
+    fn interior_target(&mut self, instance: EntityId) -> Result<InteriorRef, String> {
+        if instance.interior_entity != u32::MAX || instance.batch_instance().is_some() {
+            return Err("that isn't an interior".into());
+        }
+        self.open(instance.node)?;
+        let def = lod::entities(&self.map(instance.node).ok_or("the interior's ymap isn't open")?.root)
+            .get(instance.entity as usize)
+            .and_then(Option::as_ref)
+            .filter(|d| placement::is_mlo_instance(d))
+            .ok_or("the interior isn't there any more")?;
+        let a = self.data.archetypes.get(&def.hash("archetypeName")).ok_or("unknown interior")?;
+        let (ytyp, archetype) = (a.ytyp, a.index as usize);
+        let placed = Placement::of_entity(def);
+        self.open_types(ytyp)?;
+        let slot = interior::Slot { set: None, index: 0 };
+        Ok(InteriorRef { ytyp, archetype, slot, instance: placed })
+    }
+
+    /// Adds entities placed in the world to an interior's archetype (in its
+    /// ytyp's root): in the interior's space, each attached to the room it's
+    /// in. Returns their indices as the world counts them.
+    fn add_to_mlo(r: &InteriorRef, ytyp: &mut DataBag, defs: Vec<DataBag>) -> Result<Vec<u32>, String> {
+        if defs.iter().any(placement::is_mlo_instance) {
+            return Err("an interior can't go inside an interior".into());
+        }
+        let mlo = interior::archetypes_mut(ytyp)
+            .and_then(|l| l.get_mut(r.archetype))
+            .and_then(Option::as_mut)
+            .ok_or("interior not found")?;
+        let mut slots = Vec::with_capacity(defs.len());
+        for mut def in defs {
+            let local = Self::to_interior(r, Placement::of_entity(&def));
+            local.write_entity(&mut def);
+            slots.push(interior::add(mlo, def, local.position.into()));
+        }
+        Ok(slots.into_iter().map(|s| interior::world_index(mlo, s)).collect())
+    }
+
+    /// [`Editor::add_to_mlo`] for the interior `instance` places: the ytyp
+    /// changed, and the entities' ids.
+    fn add_to_interior(
+        &mut self,
+        instance: EntityId,
+        defs: Vec<DataBag>,
+    ) -> Result<(DocKey, DataBag, Vec<EntityId>), String> {
+        let r = self.interior_target(instance)?;
+        let mut root = (*self.types[&r.ytyp].root).clone();
+        let ids = Self::add_to_mlo(&r, &mut root, defs)?;
+        let ids = ids.into_iter().map(|i| EntityId { interior_entity: i, ..instance }).collect();
+        Ok((DocKey::Types(r.ytyp), root, ids))
+    }
+
     /// A new entity of an archetype in an interior (`instance` places it): in
     /// its archetype's `entities`, in the interior's space, attached to the
     /// room it's in. Every instance of the interior gets it.
@@ -1542,16 +1643,6 @@ impl Editor {
             return Err("an interior can't go inside an interior".into());
         }
         let lod_dist = arch.lod_dist;
-        let def = lod::entities(&self.map(instance.node).ok_or("the interior's ymap isn't open")?.root)
-            .get(instance.entity as usize)
-            .and_then(Option::as_ref)
-            .filter(|d| placement::is_mlo_instance(d))
-            .ok_or("the interior to place in isn't there any more")?;
-        let a = self.data.archetypes.get(&def.hash("archetypeName")).ok_or("unknown interior")?;
-        let (ytyp, index) = (a.ytyp, a.index as usize);
-        let first = interior::Slot { set: None, index: 0 };
-        let r = InteriorRef { ytyp, archetype: index, slot: first, instance: Placement::of_entity(def) };
-        let local = Self::to_interior(&r, placed);
         let mut entity = Meta::create("CEntityDef").ok_or("no CEntityDef in the schema")?;
         entity.set_hash("archetypeName", archetype);
         entity.set_i32("parentIndex", -1);
@@ -1559,16 +1650,71 @@ impl Editor {
         entity.set_enum_value("lodLevel", lod_level::ORPHAN_HD);
         entity.set_u8("blendAgeLayer", 255);
         entity.set_u8("blendAgeDirt", 255);
-        local.write_entity(&mut entity);
-        let mut root = (*self.open_types(ytyp)?.root).clone();
-        let mlo = interior::archetypes_mut(&mut root)
-            .and_then(|l| l.get_mut(index))
-            .and_then(Option::as_mut)
-            .ok_or("interior not found")?;
-        let slot = interior::add(mlo, entity, local.position.into());
-        let id = EntityId { interior_entity: interior::world_index(mlo, slot), ..instance };
-        self.commit("Place", vec![(DocKey::Types(ytyp), root)], vec![id]);
-        Ok(id)
+        placed.write_entity(&mut entity);
+        let (key, root, ids) = self.add_to_interior(instance, vec![entity])?;
+        self.commit("Place", vec![(key, root)], ids.clone());
+        Ok(ids[0])
+    }
+
+    /// Moves entities into an interior (`instance`, an interior placed in a
+    /// ymap): out of their ymaps (or interiors) and into the interior's
+    /// archetype, where they are in the world, each in the room it's in.
+    /// Every placed copy of the interior gets them. Batches' instances (trees,
+    /// bushes) become entities of their archetypes. Refuses interiors and
+    /// entities with LOD children; leaves out what is in that interior
+    /// already. One step, selecting them; returns how many moved.
+    pub fn move_into_interior(&mut self, ids: &[EntityId], instance: EntityId) -> Result<usize, String> {
+        let r = self.interior_target(instance)?;
+        let mut moving = Vec::new();
+        for &id in ids {
+            if !self.is_editable(id) {
+                return Err("something selected can't be edited".into());
+            }
+            if self.interior_ref(id).is_some_and(|s| s.ytyp == r.ytyp && s.archetype == r.archetype) {
+                continue;
+            }
+            let placed = self.placement(id).ok_or("something selected isn't there any more")?;
+            let mut def = match id.batch_instance() {
+                Some(_) => self.instance_as_entity(id).ok_or("a batch's instance couldn't be read")?,
+                None => {
+                    let def = self.entity_def(id).ok_or("something selected isn't there any more")?;
+                    // (a move, not a copy: it keeps its id)
+                    let mut moved = Self::detached(def);
+                    moved.set_u64("id", def.u64("id"));
+                    moved
+                }
+            };
+            // (no LOD links in an interior)
+            def.set_enum_value("lodLevel", lod_level::ORPHAN_HD);
+            placed.write_entity(&mut def);
+            moving.push((id, def));
+        }
+        if moving.is_empty() {
+            return Ok(0);
+        }
+        let moved: Vec<EntityId> = moving.iter().map(|(id, _)| *id).collect();
+        let defs: Vec<DataBag> = moving.into_iter().map(|(_, def)| def).collect();
+        if defs.iter().any(placement::is_mlo_instance) {
+            return Err("an interior can't go inside an interior".into());
+        }
+        let mut roots = HashMap::new();
+        let remaps = self.remove_entities(&moved, &mut roots)?;
+        let key = DocKey::Types(r.ytyp);
+        let root = roots.entry(key).or_insert_with(|| (*self.types[&r.ytyp].root).clone());
+        let indices = Self::add_to_mlo(&r, root, defs)?;
+        // The interior's own index in its ymap, if that lost entities before it.
+        let entity = match remaps.get(&instance.node) {
+            Some(remap) => remap.get(instance.entity as usize).copied().flatten().ok_or("the interior moved")?,
+            None => instance.entity,
+        };
+        let selection: Vec<EntityId> =
+            indices.into_iter().map(|i| EntityId { node: instance.node, entity, interior_entity: i }).collect();
+        let n = selection.len();
+        if self.place_interior == Some(instance) {
+            self.place_interior = Some(EntityId { entity, ..instance });
+        }
+        self.commit("Move into interior", roots.into_iter().collect(), selection);
+        Ok(n)
     }
 
     /// A new entity of an archetype in the target ymap, with the C#'s

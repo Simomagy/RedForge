@@ -408,8 +408,19 @@ impl Tools {
     }
 
     pub fn paste(&mut self, editor: &mut Editor) {
+        let into = if editor.place_interior.is_some() { " into the interior" } else { "" };
         match editor.paste() {
-            Ok(()) => self.say(format!("Pasted {}", count(editor.selection().len(), "object"))),
+            Ok(()) => self.say(format!("Pasted {}{into}", count(editor.selection().len(), "object"))),
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Moves the selection into an interior (`instance`, its placement).
+    pub fn move_into_interior(&mut self, editor: &mut Editor, instance: EntityId) {
+        let ids = editor.selection().to_vec();
+        match editor.move_into_interior(&ids, instance) {
+            Ok(0) => self.say("Already in that interior"),
+            Ok(n) => self.say(format!("Moved {} into the interior", count(n, "object"))),
             Err(e) => self.fail(e),
         }
     }
