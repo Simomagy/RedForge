@@ -42,8 +42,18 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Projects**: `.rfproj` files (compatible with RedForge 1.x) hold your
   ymaps, ytyps, models and textures (drop them, or their Sollumz XML, on the
   window), are autosaved, and export as a ready-to-stream RedM resource.
+- **Navmeshes**: edit the game's navigation meshes polygon by polygon, block
+  areas off, or make them again from the collisions around a new building or
+  interior.
+- **Pause map editor**: draw roads, trails, railroads, building footprints,
+  labels (in the game's own fonts) and pictures on the pause map and the
+  minimap, or erase the game's own marks; the tiles it changes go in the RedM
+  resource.
+- **Animation editor**: pose a ped bone by bone and key it on a timeline, with
+  a Dope Sheet and a Graph Editor that work like Blender's, over a moment of
+  one of the game's clips if you like; it exports the ycd the game plays.
 - **Blender**: send the selection to Blender, edit it, and see it back on the
-  map immediatly.
+  map immediately.
 - **Viewers** for models, textures, animations (played on peds and animals),
   XML and hex; any game file exported as XML or extracted, and `rf`, a
   command-line tool for the game's archives.
@@ -75,6 +85,10 @@ Vulkan (Linux) or DirectX 12 / Vulkan (Windows).
 5. **New…** in the Project pane saves your work as an `.rfproj`; Ctrl+S saves its files.
 6. **RedM resource**, under the Project pane's files, exports the resource for
    your server (add `ensure <name>` to `server.cfg`).
+
+The middle of the menu bar switches between RedForge's editors: the **Map
+editor** (the world map), the **Pause map** and the **Animation** editor
+(File > New animation starts one).
 
 ## Controls
 
@@ -217,10 +231,10 @@ the packages (MSI, Arch, AUR, `.deb`, AppImage, Flatpak) are built.
 
 What's planned for the next versions is on the
 [RedForge Roadmap](https://github.com/users/Simomagy/projects/3) board: one
-milestone per version, starting with navmesh editing (2.7 and 2.8), then the
-pause map and minimap editor, scenario points and ambient mask volumes,
-vehicles, and animations in Blender. Each area is an epic issue with its
-parts as sub-issues.
+milestone per version. Navmesh editing (2.7 and 2.8) and the pause map and
+minimap editor (2.9) are done; next come scenario points and ambient mask
+volumes, vehicles, and animations in Blender. Each area is an epic issue with
+its parts as sub-issues.
 
 ## Contributing
 
