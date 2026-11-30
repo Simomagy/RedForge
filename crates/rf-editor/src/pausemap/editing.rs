@@ -57,8 +57,14 @@ impl Editor {
         self.commit_roots(label, vec![(DocKey::PauseMap, Root::PauseMap(Arc::new(data)))]);
     }
 
-    /// [`edit_pause_map`](Self::edit_pause_map) with the objects changed.
-    pub fn edit_pause_objects(&mut self, label: &str, objects: Vec<MapObject>) {
+    /// [`edit_pause_map`](Self::edit_pause_map) with the objects changed
+    /// (freehand buildings' boxes made their outlines' bounds).
+    pub fn edit_pause_objects(&mut self, label: &str, mut objects: Vec<MapObject>) {
+        for o in &mut objects {
+            if let MapObject::Building(b) = o {
+                super::project::fit_freehand(b);
+            }
+        }
         let data = PauseMapData { objects, pictures: self.pause_map.pictures.clone() };
         self.edit_pause_map(label, data);
     }

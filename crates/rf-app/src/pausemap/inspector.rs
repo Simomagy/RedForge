@@ -4,10 +4,10 @@
 
 use eframe::egui::{self, DragValue, RichText};
 use rf_editor::Editor;
-use rf_editor::pausemap::commands;
 use rf_editor::pausemap::families::Layer;
 use rf_editor::pausemap::fonts::{Font, file_font_name};
 use rf_editor::pausemap::project::*;
+use rf_editor::pausemap::{buildings, commands};
 
 use super::{PauseMap, Tool};
 use crate::settings::Settings;
@@ -196,7 +196,7 @@ fn object_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, o: &MapObjec
     }
 }
 
-fn style_combo(ui: &mut egui::Ui, salt: &str, style: &mut LineStyle) -> egui::Response {
+pub(super) fn style_combo(ui: &mut egui::Ui, salt: &str, style: &mut LineStyle) -> egui::Response {
     let mut r = egui::ComboBox::from_id_salt(salt).selected_text(style_info(*style).label).show_ui(ui, |ui| {
         let mut changed = false;
         for s in &LINE_STYLES {
@@ -460,27 +460,66 @@ fn label_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, l: &LabelObje
     }
 }
 
+/// A building shape's picker; `why_not` says why a shape can't be picked
+/// (greyed out with that as its tip).
+pub(super) fn shape_combo(
+    ui: &mut egui::Ui,
+    salt: &str,
+    shape: &mut BuildingShape,
+    why_not: impl Fn(BuildingShape) -> Option<&'static str>,
+) -> egui::Response {
+    // Tall enough for every shape (Freehand, last, would be under a scroll).
+    let mut r = egui::ComboBox::from_id_salt(salt)
+        .selected_text(BUILDING_SHAPES.iter().find(|(s, _)| s == shape).unwrap().1)
+        .height(400.0)
+        .show_ui(ui, |ui| {
+            let mut changed = false;
+            for (s, name) in BUILDING_SHAPES {
+                let why = why_not(s);
+                let r = ui.add_enabled_ui(why.is_none(), |ui| ui.selectable_value(shape, s, name)).inner;
+                let r = match why {
+                    Some(why) => r.on_disabled_hover_text(why),
+                    None if s == BuildingShape::Freehand => {
+                        r.on_hover_text("Its own outline, drawn as the pen draws: corners and curves")
+                    }
+                    None => r,
+                };
+                changed |= r.changed();
+            }
+            changed
+        });
+    if r.inner == Some(true) {
+        r.response.mark_changed();
+    }
+    r.response
+}
+
 fn building_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, b: &BuildingObject) {
     let id = b.common.id.clone();
+    let freehand = b.is_freehand();
     egui::Grid::new(("pause-building", &id)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
         ui.label("Shape");
         let mut shape = b.shape;
-        let mut r = egui::ComboBox::from_id_salt("building-shape")
-            .selected_text(BUILDING_SHAPES.iter().find(|(s, _)| *s == shape).unwrap().1)
-            .show_ui(ui, |ui| {
-                BUILDING_SHAPES.iter().any(|(s, name)| ui.selectable_value(&mut shape, *s, *name).changed())
-            });
-        if r.inner == Some(true) {
-            r.response.mark_changed();
-        }
+        let r = shape_combo(ui, "building-shape", &mut shape, |s| match b.shape {
+            _ if s == b.shape => None,
+            BuildingShape::Courtyard if s == BuildingShape::Freehand => {
+                Some("A courtyard's hole can't be drawn freehand")
+            }
+            BuildingShape::Station if s == BuildingShape::Freehand => Some("A station is a ring, not a footprint"),
+            _ => None,
+        });
         ui.end_row();
-        change(pm, ed, &id, "Building shape", &r.response, |x| {
-            if let MapObject::Building(x) = x {
-                x.shape = shape;
+        change(pm, ed, &id, "Building shape", &r, |x| {
+            if let MapObject::Building(x) = x
+                && let Some(new) = buildings::reshape(x, shape)
+            {
+                *x = new;
             }
         });
         let station = b.shape == BuildingShape::Station;
-        let fields: Vec<Field<BuildingObject>> = if station {
+        let fields: Vec<Field<BuildingObject>> = if freehand {
+            Vec::new()
+        } else if station {
             vec![field!("Ring", b.w, 2.0..=60.0, 1.0..=400.0, 0.5, "", |x| &mut x.w)]
         } else {
             vec![
@@ -500,13 +539,15 @@ fn building_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, b: &Buildi
                 }
             });
         }
-        let mut rot = b.rotation;
-        let r = number(ui, "Rotation", &mut rot, -180.0..=180.0, -180.0..=180.0, 0.5, "°");
-        change_number(pm, ed, &id, "Rotate", &r, |x| {
-            if let MapObject::Building(x) = x {
-                x.rotation = rot;
-            }
-        });
+        if !freehand {
+            let mut rot = b.rotation;
+            let r = number(ui, "Rotation", &mut rot, -180.0..=180.0, -180.0..=180.0, 0.5, "°");
+            change_number(pm, ed, &id, "Rotate", &r, |x| {
+                if let MapObject::Building(x) = x {
+                    x.rotation = rot;
+                }
+            });
+        }
         let mut outline = b.outline;
         let r = number(ui, "Outline", &mut outline, 0.2..=3.0, 0.1..=10.0, 0.05, "");
         change_number(pm, ed, &id, "Building outline", &r, |x| {
@@ -524,6 +565,18 @@ fn building_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, b: &Buildi
             });
         }
     });
+    let tip = if freehand {
+        format!(
+            "{} anchors. Direct select (A, or double-click it) moves them and their handles; Alt+click the \
+             outline adds one, Alt+click an anchor turns it smooth or a corner.",
+            b.nodes.len()
+        )
+    } else {
+        "Freehand (Shape) turns its outline into anchors you can move and curve.".into()
+    };
+    if !matches!(b.shape, BuildingShape::Courtyard | BuildingShape::Station) {
+        ui.label(RichText::new(tip).color(theme::WEAK).small());
+    }
 }
 
 fn target_combo(ui: &mut egui::Ui, salt: &str, target: &mut Layer, with_relief: bool) -> egui::Response {
@@ -629,10 +682,15 @@ fn erase_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, e: &EraseObje
 fn tool_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, settings: &mut Settings) {
     let (title, tip) = match pm.tool {
         Tool::Select => ("Select", "Click a layer on the map, or drag a box around some."),
-        Tool::Direct => ("Direct select", "Click a line to edit its anchors and handles."),
+        Tool::Direct => ("Direct select", "Click a line or a freehand building to edit its anchors and handles."),
         Tool::Pen => ("Pen", "Click for corners, drag for curves; click the first anchor to close, Enter to end."),
         Tool::Text => ("Label", "Click the map to place a label."),
-        Tool::Building => ("Building", "Click the map for a block, or drag its size."),
+        Tool::Building if pm.building_shape == BuildingShape::Freehand => (
+            "Building",
+            "Click for corners, drag for curves (Shift keeps 45° steps); click the first anchor or press Enter to \
+             finish. Backspace takes the last anchor back.",
+        ),
+        Tool::Building => ("Building", "Click the map for a block, or drag its size. Freehand draws its outline."),
         Tool::Erase => ("Eraser", "Paint over the game's own marks to take them away."),
         Tool::Hand => ("Hand", "Drag the map."),
     };
@@ -652,13 +710,7 @@ fn tool_ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, settings: &mut
         }
         Tool::Building => {
             ui.label("Shape");
-            egui::ComboBox::from_id_salt("tool-shape")
-                .selected_text(BUILDING_SHAPES.iter().find(|(s, _)| *s == pm.building_shape).unwrap().1)
-                .show_ui(ui, |ui| {
-                    for (s, name) in BUILDING_SHAPES {
-                        ui.selectable_value(&mut pm.building_shape, s, name);
-                    }
-                });
+            shape_combo(ui, "tool-shape", &mut pm.building_shape, |_| None);
             ui.end_row();
         }
         Tool::Text => {

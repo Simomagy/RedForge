@@ -118,6 +118,8 @@ enum Gesture {
     Pen {
         id: String,
         i: usize,
+        /// "Draw line" or "Draw building".
+        what: &'static str,
     },
     FScale {
         handle: FrameHandle,
@@ -147,7 +149,7 @@ impl Gesture {
             Gesture::Nodes { .. } | Gesture::Handle { .. } => "Edit points",
             Gesture::Rotate { .. } | Gesture::FRotate { .. } => "Rotate",
             Gesture::Scale { .. } | Gesture::FScale { .. } => "Resize",
-            Gesture::Pen { .. } => "Draw line",
+            Gesture::Pen { what, .. } => what,
             Gesture::Erase { .. } => "Erase",
             Gesture::Build { .. } => "Add building",
             _ => "Edit",
@@ -166,7 +168,7 @@ impl PauseMap {
 #[derive(Default)]
 pub struct ViewState {
     gesture: Option<Gesture>,
-    /// The line the pen is drawing.
+    /// The line (or freehand building) the pen is drawing.
     pen: Option<String>,
     hover: Option<String>,
     /// The pen is over the first anchor: a click closes the path.
@@ -244,10 +246,11 @@ impl PauseMap {
         self.camera = super::Camera { zoom, x: wx - sx / zoom, y: wy - sy / zoom };
     }
 
-    /// Lines whose anchors show: every selected line with the direct tool
-    /// (and the one under the pointer), the single selected one with Select.
+    /// Paths (lines, freehand buildings) whose anchors show: every selected
+    /// one with the direct tool (and the one under the pointer), the single
+    /// selected one with Select.
     fn edit_lines(&self, objects: &[MapObject]) -> Vec<String> {
-        let is_line = |id: &str| objects.iter().any(|o| o.id() == id && matches!(o, MapObject::Line(_)));
+        let is_line = |id: &str| objects.iter().any(|o| o.id() == id && o.path().is_some());
         let mut lines: Vec<String> = self.selection.iter().filter(|id| is_line(id)).cloned().collect();
         match self.tool {
             Tool::Direct => {
@@ -348,11 +351,11 @@ fn handles_show(chosen: &[usize], i: usize, n: usize, closed: bool) -> bool {
 
 fn point_at(pm: &PauseMap, objects: &[MapObject], p: Point, v: &View) -> Option<PointHit> {
     for id in pm.edit_lines(objects).iter().rev() {
-        let Some(MapObject::Line(l)) = objects.iter().find(|o| o.id() == id) else { continue };
+        let Some((nodes, closed)) = objects.iter().find(|o| o.id() == id).and_then(MapObject::path) else { continue };
         let chosen: &[usize] = if pm.primary() == Some(id) { &pm.nodes } else { &[] };
-        let n = l.nodes.len();
-        for (i, node) in l.nodes.iter().enumerate() {
-            if !handles_show(chosen, i, n, l.closed) {
+        let n = nodes.len();
+        for (i, node) in nodes.iter().enumerate() {
+            if !handles_show(chosen, i, n, closed) {
                 continue;
             }
             for (out, h) in [(true, node.out), (false, node.inn)] {
@@ -364,7 +367,7 @@ fn point_at(pm: &PauseMap, objects: &[MapObject], p: Point, v: &View) -> Option<
             }
         }
         for i in (0..n).rev() {
-            if v.near(l.nodes[i].p, p, ANCHOR / 2.0 + 3.0) {
+            if v.near(nodes[i].p, p, ANCHOR / 2.0 + 3.0) {
                 return Some(PointHit::Anchor { id: id.clone(), i });
             }
         }
@@ -377,6 +380,16 @@ fn line_mut<'a>(objects: &'a mut [MapObject], id: &str) -> Option<&'a mut LineOb
         Some(MapObject::Line(l)) => Some(l),
         _ => None,
     }
+}
+
+/// The anchors of a line or a freehand building.
+fn path_mut<'a>(objects: &'a mut [MapObject], id: &str) -> Option<&'a mut Vec<PathNode>> {
+    objects.iter_mut().find(|o| o.id() == id).and_then(MapObject::path_mut)
+}
+
+/// The pen draws (the Pen tool, or the Building tool's freehand shape).
+fn draws(pm: &PauseMap) -> bool {
+    pm.tool == Tool::Pen || (pm.tool == Tool::Building && pm.building_shape == BuildingShape::Freehand)
 }
 
 /// Draws the tab.
@@ -407,6 +420,15 @@ pub fn ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, gpu: &Gpu, tool
             if ed.pause_assets.fonts.get("RDR Lino").is_some() { "RDR Lino".into() } else { DEFAULT_FONT.into() };
     }
     toolbar(ui, pm, ed, tools);
+    // The pen's path ends when it can't go on (another tool, another shape
+    // picked in Properties).
+    let pen_kind =
+        pm.view.pen.as_ref().and_then(|id| pm.objects(ed).iter().find(|o| o.id() == id)).map(|o| o.is_line());
+    if let Some(line) = pen_kind
+        && (!draws(pm) || line != (pm.tool == Tool::Pen))
+    {
+        finish_pen(pm, ed);
+    }
     status_bar(ui, pm, ed);
     canvas(ui, pm, ed, gpu, tools);
 }
@@ -429,7 +451,11 @@ fn toolbar(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut To
                     ),
                     (Tool::Pen, icon::PEN_NIB, "Pen (P): click for corners, drag for curves; Enter ends"),
                     (Tool::Text, icon::TEXT_T, "Label (T): click to place one"),
-                    (Tool::Building, icon::HOUSE_LINE, "Building (B): click, or drag its size"),
+                    (
+                        Tool::Building,
+                        icon::HOUSE_LINE,
+                        "Building (B): click, or drag its size; Freehand draws its outline as the pen does",
+                    ),
                     (Tool::Erase, icon::ERASER, "Eraser (E): takes the game's own marks away ([ and ] size it)"),
                     (Tool::Hand, icon::HAND, "Hand (H, or hold Space): drag the map"),
                 ] {
@@ -443,6 +469,23 @@ fn toolbar(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut To
                     pick_stamp(pm, ed, tools);
                 }
             });
+            // What the drawing tool makes, by the tool rather than only in
+            // Properties.
+            match pm.tool {
+                Tool::Building => {
+                    theme::group(ui, |ui| {
+                        ui.label(egui::RichText::new("Shape").color(theme::WEAK));
+                        super::inspector::shape_combo(ui, "bar-shape", &mut pm.building_shape, |_| None);
+                    });
+                }
+                Tool::Pen => {
+                    theme::group(ui, |ui| {
+                        ui.label(egui::RichText::new("Style").color(theme::WEAK));
+                        super::inspector::style_combo(ui, "bar-style", &mut pm.line_style);
+                    });
+                }
+                _ => {}
+            }
             theme::group(ui, |ui| {
                 for (i, (glyph, name)) in [
                     (icon::TEXT_AA, "Labels"),
@@ -506,7 +549,7 @@ fn toolbar(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut To
 }
 
 pub fn set_tool(pm: &mut PauseMap, ed: &mut Editor, tool: Tool) {
-    if pm.tool == Tool::Pen && tool != Tool::Pen {
+    if tool != pm.tool {
         finish_pen(pm, ed);
     }
     pm.tool = tool;
@@ -686,16 +729,19 @@ fn rgb(c: Color32) -> [f32; 3] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0]
 }
 
-/// The pen's line ends: one too short goes.
+/// The pen's path ends: one too short (a line under two anchors, a
+/// building under three) goes.
 fn finish_pen(pm: &mut PauseMap, ed: &mut Editor) {
     let Some(id) = pm.view.pen.take() else { return };
     pm.view.closing = false;
     let objects = pm.objects(ed);
-    if let Some(MapObject::Line(l)) = objects.iter().find(|o| o.id() == id)
-        && l.nodes.len() < 2
+    if let Some(o) = objects.iter().find(|o| o.id() == id)
+        && let Some((nodes, _)) = o.path()
+        && nodes.len() < o.min_nodes()
     {
+        let what = if o.is_line() { "Draw line" } else { "Draw building" };
         let left: Vec<MapObject> = objects.iter().filter(|o| o.id() != id).cloned().collect();
-        pm.edit(ed, "Draw line", left);
+        pm.edit(ed, what, left);
         pm.select(Vec::new());
     }
 }
@@ -728,7 +774,8 @@ fn pointer_input(ui: &egui::Ui, response: &egui::Response, pm: &mut PauseMap, ed
         } else {
             match pm.tool {
                 Tool::Text => pm.view.gesture = Some(Gesture::Click { at: pos }),
-                Tool::Pen => pen_down(pm, ed, p, &v),
+                Tool::Pen => pen_down(pm, ed, p, &v, mods),
+                Tool::Building if pm.building_shape == BuildingShape::Freehand => pen_down(pm, ed, p, &v, mods),
                 Tool::Building => {
                     let id = new_id();
                     let mut objects = pm.objects(ed).to_vec();
@@ -742,6 +789,7 @@ fn pointer_input(ui: &egui::Ui, response: &egui::Response, pm: &mut PauseMap, ed
                         rotation: 0.0,
                         outline: 0.8,
                         dot: None,
+                        nodes: Vec::new(),
                     }));
                     pm.draft = Some(objects);
                     pm.select(vec![id.clone()]);
@@ -800,16 +848,16 @@ fn pointer_input(ui: &egui::Ui, response: &egui::Response, pm: &mut PauseMap, ed
             Gesture::Nodes { id, last } => {
                 let [dx, dy] = sub(p, *last);
                 *last = p;
-                if let Some(l) = pm.draft.as_mut().and_then(|d| line_mut(d, id)) {
+                if let Some(path) = pm.draft.as_mut().and_then(|d| path_mut(d, id)) {
                     for &i in &pm.nodes {
-                        if let Some(n) = l.nodes.get_mut(i) {
+                        if let Some(n) = path.get_mut(i) {
                             n.p = [n.p[0] + dx, n.p[1] + dy];
                         }
                     }
                 }
             }
             Gesture::Handle { id, i, out } => {
-                if let Some(n) = pm.draft.as_mut().and_then(|d| line_mut(d, id)).and_then(|l| l.nodes.get_mut(*i)) {
+                if let Some(n) = pm.draft.as_mut().and_then(|d| path_mut(d, id)).and_then(|path| path.get_mut(*i)) {
                     let mut h = sub(p, n.p);
                     if shift {
                         h = constrain(h);
@@ -927,8 +975,8 @@ fn pointer_input(ui: &egui::Ui, response: &egui::Response, pm: &mut PauseMap, ed
                 let m = Affine::rotate_about(*center, a);
                 transform_all(pm.draft.as_mut(), originals, &m);
             }
-            Gesture::Pen { id, i } => {
-                if let Some(n) = pm.draft.as_mut().and_then(|d| line_mut(d, id)).and_then(|l| l.nodes.get_mut(*i)) {
+            Gesture::Pen { id, i, .. } => {
+                if let Some(n) = pm.draft.as_mut().and_then(|d| path_mut(d, id)).and_then(|path| path.get_mut(*i)) {
                     let mut h = sub(p, n.p);
                     if shift {
                         h = constrain(h);
@@ -1008,7 +1056,7 @@ fn pointer_input(ui: &egui::Ui, response: &egui::Response, pm: &mut PauseMap, ed
                     pm.select(vec![id.clone()]);
                     pm.focus_text = Some(id);
                 }
-                MapObject::Line(_) => {
+                _ if hit.path().is_some() => {
                     pm.select(vec![id]);
                     pm.tool = Tool::Direct;
                 }
@@ -1033,10 +1081,11 @@ fn update_hover(pm: &mut PauseMap, ed: &Editor, p: Point, v: &View, slop: f64) {
     let objects = pm.objects(ed);
     let mut cursor = None;
     match pm.tool {
-        Tool::Pen => {
-            if let Some(MapObject::Line(l)) = pm.view.pen.as_ref().and_then(|id| objects.iter().find(|o| o.id() == id))
+        _ if draws(pm) => {
+            if let Some(o) = pm.view.pen.as_ref().and_then(|id| objects.iter().find(|o| o.id() == id))
+                && let Some((nodes, _)) = o.path()
             {
-                pm.view.closing = l.nodes.len() >= 2 && v.near(l.nodes[0].p, p, ANCHOR + 3.0);
+                pm.view.closing = nodes.len() >= o.min_nodes() && v.near(nodes[0].p, p, ANCHOR + 3.0);
             }
             cursor = Some(CursorIcon::Crosshair);
         }
@@ -1087,7 +1136,7 @@ fn update_hover(pm: &mut PauseMap, ed: &Editor, p: Point, v: &View, slop: f64) {
             }
         }
         Tool::Hand => cursor = Some(CursorIcon::Grab),
-        Tool::Erase | Tool::Building => cursor = Some(CursorIcon::Crosshair),
+        Tool::Erase | Tool::Building | Tool::Pen => cursor = Some(CursorIcon::Crosshair),
     }
     if let Some(c) = cursor {
         // Set by the canvas each frame it's hovered.
@@ -1099,31 +1148,49 @@ thread_local! {
     static PENDING_CURSOR: std::cell::Cell<Option<CursorIcon>> = const { std::cell::Cell::new(None) };
 }
 
-fn pen_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View) {
+fn pen_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View, mods: egui::Modifiers) {
     let objects = pm.objects(ed).to_vec();
+    let building = pm.tool == Tool::Building;
+    let what = if building { "Draw building" } else { "Draw line" };
     let active = pm.view.pen.as_ref().and_then(|id| objects.iter().find(|o| o.id() == id)).cloned();
-    if let Some(MapObject::Line(l)) = active {
-        if l.nodes.len() >= 2 && v.near(l.nodes[0].p, p, ANCHOR + 3.0) {
-            let mut d = objects;
-            if let Some(line) = line_mut(&mut d, &l.common.id) {
-                line.closed = true;
+    if let Some(o) = active
+        && let Some((nodes, _)) = o.path()
+    {
+        let id = o.id().to_owned();
+        // The first anchor again: a line closes, a building is done (its
+        // outline always is).
+        if nodes.len() >= o.min_nodes() && v.near(nodes[0].p, p, ANCHOR + 3.0) {
+            if o.is_line() {
+                let mut d = objects;
+                if let Some(line) = line_mut(&mut d, &id) {
+                    line.closed = true;
+                }
+                pm.edit(ed, "Close line", d);
             }
-            pm.edit(ed, "Close line", d);
             finish_pen(pm, ed);
             return;
         }
+        // Shift keeps the new segment to 45° steps, for square corners.
+        let last = nodes.last().map_or(p, |n| n.p);
+        let at = if mods.shift {
+            let d = constrain(sub(p, last));
+            [last[0] + d[0], last[1] + d[1]]
+        } else {
+            p
+        };
+        let i = nodes.len();
         let mut d = objects;
-        let i = l.nodes.len();
-        if let Some(line) = line_mut(&mut d, &l.common.id) {
-            line.nodes.push(PathNode::corner(p));
+        if let Some(path) = path_mut(&mut d, &id) {
+            path.push(PathNode::corner(at));
         }
         pm.draft = Some(d);
-        pm.view.gesture = Some(Gesture::Pen { id: l.common.id.clone(), i });
+        pm.view.gesture = Some(Gesture::Pen { id, i, what });
         return;
     }
     // Clicking an end of the selected open line draws on from there.
-    if let ([sel], Some(MapObject::Line(l))) =
-        (pm.selection.as_slice(), pm.primary().and_then(|id| objects.iter().find(|o| o.id() == id)))
+    if !building
+        && let ([sel], Some(MapObject::Line(l))) =
+            (pm.selection.as_slice(), pm.primary().and_then(|id| objects.iter().find(|o| o.id() == id)))
         && !l.closed
         && !l.nodes.is_empty()
     {
@@ -1139,21 +1206,37 @@ fn pen_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View) {
             return;
         }
     }
-    let info = style_info(pm.line_style);
     let id = new_id();
+    let common = Common { id: id.clone(), ..Default::default() };
     let mut d = objects;
-    d.push(MapObject::Line(LineObject {
-        common: Common { id: id.clone(), ..Default::default() },
-        style: pm.line_style,
-        width: info.width,
-        spacing: info.spacing,
-        closed: false,
-        nodes: vec![PathNode::corner(p)],
-    }));
+    d.push(if building {
+        MapObject::Building(BuildingObject {
+            common,
+            shape: BuildingShape::Freehand,
+            x: p[0],
+            y: p[1],
+            w: 1.0,
+            h: 1.0,
+            rotation: 0.0,
+            outline: 0.8,
+            dot: None,
+            nodes: vec![PathNode::corner(p)],
+        })
+    } else {
+        let info = style_info(pm.line_style);
+        MapObject::Line(LineObject {
+            common,
+            style: pm.line_style,
+            width: info.width,
+            spacing: info.spacing,
+            closed: false,
+            nodes: vec![PathNode::corner(p)],
+        })
+    });
     pm.draft = Some(d);
     pm.view.pen = Some(id.clone());
     pm.select(vec![id.clone()]);
-    pm.view.gesture = Some(Gesture::Pen { id, i: 0 });
+    pm.view.gesture = Some(Gesture::Pen { id, i: 0, what });
 }
 
 fn select_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View, mods: egui::Modifiers) {
@@ -1206,7 +1289,11 @@ fn select_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View, mods: egu
         }
         Some(PointHit::Anchor { id, i }) => {
             if mods.alt {
-                let curved = matches!(objects.iter().find(|o| o.id() == id), Some(MapObject::Line(l)) if l.nodes[i].inn.is_some() || l.nodes[i].out.is_some());
+                let curved = objects
+                    .iter()
+                    .find(|o| o.id() == id)
+                    .and_then(MapObject::path)
+                    .is_some_and(|(nodes, _)| nodes[i].inn.is_some() || nodes[i].out.is_some());
                 let changed = commands::convert_nodes(&objects, &id, &[i], !curved);
                 pm.edit(ed, if curved { "Make corner" } else { "Make smooth" }, changed);
                 pm.selection = vec![id];
@@ -1234,21 +1321,24 @@ fn select_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View, mods: egu
         None => {}
     }
     let hit = drawable_at(&objects, p, slop, false, ed).cloned();
-    // Alt+click on a line whose points show adds an anchor, the curve the same.
-    if let Some(MapObject::Line(l)) = &hit
+    // Alt+click on a path whose points show adds an anchor, the curve the
+    // same.
+    if let Some(o) = &hit
+        && let Some((nodes, closed)) = o.path()
         && mods.alt
-        && pm.edit_lines(&objects).contains(&l.common.id)
+        && pm.edit_lines(&objects).iter().any(|id| id == o.id())
     {
-        let at = nearest_on_path(&l.nodes, l.closed, p);
+        let id = o.id().to_owned();
+        let at = nearest_on_path(nodes, closed, p);
         let mut d = objects.clone();
-        if let Some(line) = line_mut(&mut d, &l.common.id) {
-            line.nodes = insert_node(&l.nodes, l.closed, at.i, at.t);
+        if let Some(path) = path_mut(&mut d, &id) {
+            *path = insert_node(nodes, closed, at.i, at.t);
         }
         pm.edit(ed, "Add anchor", d.clone());
-        pm.selection = vec![l.common.id.clone()];
+        pm.selection = vec![id.clone()];
         pm.nodes = vec![at.i + 1];
         pm.draft = Some(d);
-        pm.view.gesture = Some(Gesture::Nodes { id: l.common.id.clone(), last: p });
+        pm.view.gesture = Some(Gesture::Nodes { id, last: p });
         return;
     }
     if let Some(hit) = hit {
@@ -1269,7 +1359,7 @@ fn select_down(pm: &mut PauseMap, ed: &mut Editor, p: Point, v: &View, mods: egu
         }
         if !pm.selection.contains(&target) {
             pm.select(vec![target]);
-        } else if pm.tool == Tool::Direct && matches!(hit, MapObject::Line(_)) {
+        } else if pm.tool == Tool::Direct && hit.path().is_some() {
             pm.nodes.clear();
         }
         let mut d = objects.clone();
@@ -1299,13 +1389,13 @@ fn finish_marquee(pm: &mut PauseMap, ed: &Editor, r: Bounds, base: Vec<String>, 
         // Anchors in the box; the last line with some is the one edited.
         let mut picked: Vec<(String, Vec<usize>)> = Vec::new();
         for o in objects {
-            let MapObject::Line(l) = o else { continue };
+            let Some((nodes, _)) = o.path() else { continue };
             if is_hidden(o, &index) || is_locked(o, &index) {
                 continue;
             }
-            let inside: Vec<usize> = (0..l.nodes.len())
+            let inside: Vec<usize> = (0..nodes.len())
                 .filter(|&i| {
-                    let q = l.nodes[i].p;
+                    let q = nodes[i].p;
                     q[0] >= r.x0 && q[0] <= r.x1 && q[1] >= r.y0 && q[1] <= r.y1
                 })
                 .collect();
@@ -1390,14 +1480,15 @@ fn keys(ui: &egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut Tools, re
                 let id = pm.view.pen.clone().unwrap();
                 let mut d = pm.objects(ed).to_vec();
                 let mut empty = false;
-                if let Some(l) = line_mut(&mut d, &id) {
-                    l.nodes.pop();
-                    empty = l.nodes.is_empty();
+                let what = if pm.tool == Tool::Pen { "Draw line" } else { "Draw building" };
+                if let Some(path) = path_mut(&mut d, &id) {
+                    path.pop();
+                    empty = path.is_empty();
                 }
                 if empty {
                     d.retain(|o| o.id() != id);
                 }
-                pm.edit(ed, "Draw line", d);
+                pm.edit(ed, what, d);
                 if empty {
                     pm.view.pen = None;
                 }
@@ -1607,20 +1698,21 @@ fn context_menu(response: &egui::Response, pm: &mut PauseMap, ed: &mut Editor, t
             pm.edit(ed, "Hide", d);
             ui.close();
         }
-        if let Some(MapObject::Line(l)) =
-            pm.primary().and_then(|id| pm.objects(ed).iter().find(|o| o.id() == id)).cloned()
+        if let Some(o) = pm.primary().and_then(|id| pm.objects(ed).iter().find(|o| o.id() == id)).cloned()
+            && let Some((path, _)) = o.path()
         {
             ui.separator();
-            let nodes: Vec<usize> = if pm.nodes.is_empty() { (0..l.nodes.len()).collect() } else { pm.nodes.clone() };
+            let id = o.id();
+            let nodes: Vec<usize> = if pm.nodes.is_empty() { (0..path.len()).collect() } else { pm.nodes.clone() };
             for (label, smooth) in [("Make smooth", true), ("Make corners", false)] {
                 if ui.button(label).clicked() {
-                    let d = commands::convert_nodes(pm.objects(ed), &l.common.id, &nodes, smooth);
+                    let d = commands::convert_nodes(pm.objects(ed), id, &nodes, smooth);
                     pm.edit(ed, label, d);
                     ui.close();
                 }
             }
-            if ui.button("Reverse direction").clicked() {
-                let d = commands::reverse_line(pm.objects(ed), &l.common.id);
+            if o.is_line() && ui.button("Reverse direction").clicked() {
+                let d = commands::reverse_line(pm.objects(ed), id);
                 pm.edit(ed, "Reverse line", d);
                 ui.close();
             }
@@ -1664,6 +1756,13 @@ fn overlay(ui: &egui::Ui, pm: &PauseMap, ed: &Editor, rect: Rect, objects: &[Map
             ));
         }
         MapObject::Group(_) => {}
+        MapObject::Building(b) if b.is_freehand() => {
+            let pts = path(&line_path(o));
+            let w = (b.outline * pm.camera.zoom) as f32 + 6.0;
+            let halo = accent.gamma_multiply(if strong { 0.32 } else { 0.2 });
+            painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(w, halo)));
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(if strong { 1.25 } else { 1.0 }, accent)));
+        }
         _ => {
             let pts = path(&box_of(o, assets));
             if pts.len() > 2 {
@@ -1724,26 +1823,28 @@ fn overlay(ui: &egui::Ui, pm: &PauseMap, ed: &Editor, rect: Rect, objects: &[Map
         painter.extend(egui::Shape::dashed_line(&corners, thin, 4.0, 3.0));
     }
 
-    // Anchors and handles of the lines whose points are edited.
+    // Anchors and handles of the paths whose points are edited.
     for id in pm.edit_lines(objects) {
-        let Some(MapObject::Line(l)) = objects.iter().find(|o| o.id() == id) else { continue };
+        let Some((nodes, closed)) = objects.iter().find(|o| o.id() == id).and_then(MapObject::path) else { continue };
         let chosen: &[usize] = if pm.primary() == Some(&id) { &pm.nodes } else { &[] };
-        let n = l.nodes.len();
-        for (i, node) in l.nodes.iter().enumerate() {
-            if handles_show(chosen, i, n, l.closed) {
+        let n = nodes.len();
+        for (i, node) in nodes.iter().enumerate() {
+            if handles_show(chosen, i, n, closed) {
                 handle(node.p, node.inn);
                 handle(node.p, node.out);
             }
         }
-        for (i, node) in l.nodes.iter().enumerate() {
+        for (i, node) in nodes.iter().enumerate() {
             square(v.screen(node.p), ANCHOR, chosen.contains(&i));
         }
     }
 
-    // The pen: its anchors, the last handles and the next segment.
+    // The pen: its anchors, the last handles and the next segment (and a
+    // building's closing one).
     if let Some(id) = &pm.view.pen
-        && let Some(MapObject::Line(l)) = objects.iter().find(|o| o.id() == id)
-        && let Some(last) = l.nodes.last()
+        && let Some(o) = objects.iter().find(|o| o.id() == id)
+        && let Some((nodes, _)) = o.path()
+        && let Some(last) = nodes.last()
     {
         handle(last.p, last.out);
         handle(last.p, last.inn);
@@ -1760,12 +1861,16 @@ fn overlay(ui: &egui::Ui, pm: &PauseMap, ed: &Editor, rect: Rect, objects: &[Map
             );
             let pts = curve.flatten(Some(0.5));
             painter.extend(egui::Shape::dashed_line(&pts, Stroke::new(1.25, accent), 5.0, 4.0));
+            if !o.is_line() && nodes.len() > 1 && !pm.view.closing {
+                let back = [b, v.screen(nodes[0].p)];
+                painter.extend(egui::Shape::dashed_line(&back, Stroke::new(1.0, accent.gamma_multiply(0.6)), 3.0, 4.0));
+            }
         }
-        for (i, node) in l.nodes.iter().enumerate() {
-            square(v.screen(node.p), ANCHOR, i == l.nodes.len() - 1);
+        for (i, node) in nodes.iter().enumerate() {
+            square(v.screen(node.p), ANCHOR, i == nodes.len() - 1);
         }
         if pm.view.closing {
-            painter.circle_stroke(v.screen(l.nodes[0].p), ANCHOR + 2.0, Stroke::new(1.5, accent));
+            painter.circle_stroke(v.screen(nodes[0].p), ANCHOR + 2.0, Stroke::new(1.5, accent));
         }
     }
 

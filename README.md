@@ -45,10 +45,10 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Navmeshes**: edit the game's navigation meshes polygon by polygon, block
   areas off, or make them again from the collisions around a new building or
   interior.
-- **Pause map editor**: draw roads, trails, railroads, building footprints,
-  labels (in the game's own fonts) and pictures on the pause map and the
-  minimap, or erase the game's own marks; the tiles it changes go in the RedM
-  resource.
+- **Pause map editor**: draw roads, trails, railroads, building footprints
+  (from shapes, or freehand with straight and curved sides), labels (in the
+  game's own fonts) and pictures on the pause map and the minimap, or erase
+  the game's own marks; the tiles it changes go in the RedM resource.
 - **Animation editor**: pose a ped bone by bone and key it on a timeline, with
   a Dope Sheet and a Graph Editor that work like Blender's, over a moment of
   one of the game's clips if you like; it exports the ycd the game plays.

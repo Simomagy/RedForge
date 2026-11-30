@@ -1,7 +1,7 @@
 //! The layers' geometry in map units: outlines, boxes, picking, moving and
 //! transforming.
 
-use super::buildings::building_corners;
+use super::buildings::{building_corners, freehand_hits};
 use super::doc::drawables_in;
 use super::linework::Bounds;
 use super::marks::Assets;
@@ -22,20 +22,18 @@ pub fn box_of(o: &MapObject, assets: &Assets) -> Vec<Point> {
 }
 
 pub fn is_boxed(o: &MapObject) -> bool {
-    matches!(o, MapObject::Label(_) | MapObject::Building(_) | MapObject::Stamp(_))
+    o.boxed().is_some()
 }
 
-/// A line's path, flattened.
+/// A line's path (or a freehand building's outline), flattened.
 pub fn line_path(o: &MapObject) -> Vec<Point> {
-    match o {
-        MapObject::Line(l) => flatten(&l.nodes, l.closed),
-        _ => Vec::new(),
-    }
+    o.path().map(|(nodes, closed)| flatten(nodes, closed)).unwrap_or_default()
 }
 
 pub fn object_bounds(o: &MapObject, assets: &Assets) -> Bounds {
     match o {
         MapObject::Line(l) => Bounds::of_points(&flatten(&l.nodes, l.closed), l.width / 2.0),
+        MapObject::Building(b) if b.is_freehand() => Bounds::of_points(&line_path(o), b.outline / 2.0),
         MapObject::Erase(e) => Bounds::of_points(&e.points, e.radius),
         MapObject::Group(_) => Bounds::EMPTY,
         _ => Bounds::of_points(&box_of(o, assets), 0.0),
@@ -67,6 +65,7 @@ pub fn distance_to_path(p: Point, pts: &[Point]) -> f64 {
 pub fn hits(o: &MapObject, p: Point, slop: f64, assets: &Assets) -> bool {
     match o {
         MapObject::Line(l) => nearest_on_path(&l.nodes, l.closed, p).d <= slop + l.width / 2.0,
+        MapObject::Building(b) if b.is_freehand() => freehand_hits(b, p, slop),
         MapObject::Erase(e) => distance_to_path(p, &e.points) <= e.radius,
         MapObject::Group(_) => false,
         _ => {
@@ -92,7 +91,7 @@ pub fn touches_rect(o: &MapObject, r: &Bounds, assets: &Assets) -> bool {
         return false;
     }
     let pts = match o {
-        MapObject::Line(_) => line_path(o),
+        _ if o.path().is_some() => line_path(o),
         MapObject::Erase(e) => e.points.clone(),
         _ => box_of(o, assets),
     };
@@ -124,7 +123,12 @@ pub fn translate(o: &mut MapObject, dx: f64, dy: f64) {
             }
         }
         MapObject::Label(l) => (l.x, l.y) = (l.x + dx, l.y + dy),
-        MapObject::Building(b) => (b.x, b.y) = (b.x + dx, b.y + dy),
+        MapObject::Building(b) => {
+            (b.x, b.y) = (b.x + dx, b.y + dy);
+            for n in &mut b.nodes {
+                n.p = [n.p[0] + dx, n.p[1] + dy];
+            }
+        }
         MapObject::Stamp(s) => (s.x, s.y) = (s.x + dx, s.y + dy),
         MapObject::Group(_) => {}
     }
@@ -157,20 +161,24 @@ impl Affine {
     }
 }
 
-/// An object carried through a transform. Lines keep their stroke's width
-/// (as Illustrator does by default); boxed objects move, turn and resize
-/// along their own axes.
+/// An object carried through a transform. Lines (and freehand buildings'
+/// outlines) keep their stroke's width (as Illustrator does by default);
+/// boxed objects move, turn and resize along their own axes.
 pub fn transform_object(o: &MapObject, m: &Affine) -> MapObject {
     let mut out = o.clone();
-    match &mut out {
-        MapObject::Group(_) => {}
-        MapObject::Line(l) => {
-            for n in &mut l.nodes {
-                n.p = m.apply(n.p);
-                n.inn = n.inn.map(|v| m.apply_vec(v));
-                n.out = n.out.map(|v| m.apply_vec(v));
-            }
+    if let Some(nodes) = out.path_mut() {
+        for n in nodes {
+            n.p = m.apply(n.p);
+            n.inn = n.inn.map(|v| m.apply_vec(v));
+            n.out = n.out.map(|v| m.apply_vec(v));
         }
+        if let MapObject::Building(b) = &mut out {
+            super::project::fit_freehand(b);
+        }
+        return out;
+    }
+    match &mut out {
+        MapObject::Group(_) | MapObject::Line(_) => {}
         MapObject::Erase(e) => {
             for p in &mut e.points {
                 *p = m.apply(*p);
@@ -225,6 +233,7 @@ mod tests {
             rotation: 0.0,
             outline: 0.8,
             dot: None,
+            nodes: Vec::new(),
         })
     }
 

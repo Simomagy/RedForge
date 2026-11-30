@@ -6,8 +6,8 @@
 
 use super::families::{FAMILIES, Fit, fit_of};
 use super::linework::{Bounds, Shapes, polyline_shapes, tile_range};
-use super::path::Point;
-use super::project::{BuildingObject, BuildingShape, LineStyle};
+use super::path::{PathNode, Point, flatten};
+use super::project::{BuildingObject, BuildingShape, LineStyle, fit_freehand};
 
 /// Rings in footprint space, -0.5 to 0.5 of the width and height.
 fn rings(shape: BuildingShape) -> Vec<Vec<Point>> {
@@ -40,6 +40,7 @@ fn rings(shape: BuildingShape) -> Vec<Vec<Point>> {
             vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]],
             vec![[-0.26, -0.26], [0.26, -0.26], [0.26, 0.26], [-0.26, 0.26]],
         ],
+        BuildingShape::Freehand => Vec::new(),
     }
 }
 
@@ -51,8 +52,12 @@ fn to_map(b: &BuildingObject) -> impl Fn(Point) -> Point + '_ {
     }
 }
 
-/// Closed rings in map units (a station's is a circle).
+/// Closed rings in map units (a station's is a circle, a freehand one's
+/// its outline).
 pub fn building_rings(b: &BuildingObject) -> Vec<Vec<Point>> {
+    if b.is_freehand() {
+        return vec![flatten(&b.nodes, true)];
+    }
     if b.shape == BuildingShape::Station {
         let r = b.w.min(b.h) / 2.0;
         let ring = (0..=32)
@@ -72,10 +77,61 @@ pub fn station_dot(b: &BuildingObject) -> f64 {
     b.dot.unwrap_or(b.w.min(b.h) * 0.3)
 }
 
-/// The rotated box, for picking and the selection's handles.
+/// The rotated box, for picking and the selection's handles (a freehand
+/// one's bounds).
 pub fn building_corners(b: &BuildingObject) -> [Point; 4] {
+    if b.is_freehand() {
+        let mut fitted = b.clone();
+        fit_freehand(&mut fitted);
+        return building_corners(&BuildingObject { shape: BuildingShape::Rect, ..fitted });
+    }
     let f = to_map(b);
     [f([-0.5, -0.5]), f([0.5, -0.5]), f([0.5, 0.5]), f([-0.5, 0.5])]
+}
+
+/// The same building in another shape: a preset turns freehand along its
+/// outline (not a courtyard, whose hole can't be one, nor a station), a
+/// freehand one becomes the preset that fills its bounds.
+pub fn reshape(b: &BuildingObject, shape: BuildingShape) -> Option<BuildingObject> {
+    if shape == b.shape {
+        return None;
+    }
+    let mut out = b.clone();
+    out.shape = shape;
+    if shape == BuildingShape::Freehand {
+        if matches!(b.shape, BuildingShape::Courtyard | BuildingShape::Station) {
+            return None;
+        }
+        let f = to_map(b);
+        out.nodes = rings(b.shape)[0].iter().map(|&p| PathNode::corner(f(p))).collect();
+        fit_freehand(&mut out);
+    } else if b.is_freehand() {
+        fit_freehand(&mut out);
+        out.nodes.clear();
+        if shape == BuildingShape::Station {
+            let d = out.w.min(out.h);
+            (out.w, out.h) = (d, d);
+        }
+    }
+    Some(out)
+}
+
+/// Whether a map point is inside a freehand building or on its outline.
+pub fn freehand_hits(b: &BuildingObject, p: Point, slop: f64) -> bool {
+    let ring = flatten(&b.nodes, true);
+    let mut inside = false;
+    let mut near = f64::INFINITY;
+    for w in ring.windows(2) {
+        let ([ax, ay], [bx, by]) = (w[0], w[1]);
+        if (ay > p[1]) != (by > p[1]) && p[0] < (bx - ax) * (p[1] - ay) / (by - ay) + ax {
+            inside = !inside;
+        }
+        let (vx, vy) = (bx - ax, by - ay);
+        let len2 = vx * vx + vy * vy;
+        let t = if len2 > 0.0 { (((p[0] - ax) * vx + (p[1] - ay) * vy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        near = near.min((p[0] - ax - vx * t).hypot(p[1] - ay - vy * t));
+    }
+    inside || near <= slop + b.outline / 2.0
 }
 
 pub fn outline_shapes(b: &BuildingObject, fit: &Fit) -> Shapes {
@@ -174,6 +230,7 @@ mod tests {
             rotation: 0.0,
             outline: 0.8,
             dot: None,
+            nodes: Vec::new(),
         }
     }
 
@@ -198,6 +255,36 @@ mod tests {
     fn a_courtyard_stays_open_and_a_station_has_no_fill() {
         assert!(fill(BuildingShape::Courtyard)(128, 128) > 54);
         assert!(fill_shape(&building(BuildingShape::Station), &fit()).is_none());
+    }
+
+    #[test]
+    fn a_freehand_building_is_filled_inside_its_outline() {
+        let block = building(BuildingShape::Rect);
+        let drawn = reshape(&block, BuildingShape::Freehand).unwrap();
+        assert_eq!(drawn.nodes.len(), 4);
+        assert!((drawn.x - block.x).abs() < 0.01 && (drawn.w - 40.0).abs() < 0.01);
+        // The same footprint as the block it was.
+        let mut a = vec![255u8; 256 * 256];
+        let mut b = a.clone();
+        stamp_fill(&mut a, 256, 0.0, 0.0, &fill_shape(&block, &fit()).unwrap());
+        stamp_fill(&mut b, 256, 0.0, 0.0, &fill_shape(&drawn, &fit()).unwrap());
+        assert_eq!(a, b);
+        assert!(freehand_hits(&drawn, [block.x, block.y], 0.0));
+        assert!(!freehand_hits(&drawn, [block.x + 30.0, block.y], 1.0));
+        assert!(freehand_hits(&drawn, [block.x + 20.5, block.y], 0.2));
+        // A curve bulges the fill out past the corners' line.
+        let mut bulged = drawn.clone();
+        bulged.nodes[1].out = Some([12.0, 0.0]);
+        bulged.nodes[2].inn = Some([12.0, 0.0]);
+        let mut c = vec![255u8; 256 * 256];
+        stamp_fill(&mut c, 256, 0.0, 0.0, &fill_shape(&bulged, &fit()).unwrap());
+        let half = 20.0 * fit().sx;
+        let x = (128.0 + half + 3.0).round() as usize;
+        assert!(c[128 * 256 + x] < 54 && b[128 * 256 + x] > 54);
+        // Back to a block filling its bounds; a courtyard can't turn freehand.
+        let back = reshape(&drawn, BuildingShape::Rect).unwrap();
+        assert!(back.nodes.is_empty() && (back.w - 40.0).abs() < 0.01 && (back.h - 40.0).abs() < 0.01);
+        assert!(reshape(&building(BuildingShape::Courtyard), BuildingShape::Freehand).is_none());
     }
 
     #[test]

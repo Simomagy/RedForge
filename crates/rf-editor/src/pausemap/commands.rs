@@ -232,18 +232,17 @@ pub fn select_all(objects: &[MapObject]) -> Selected {
         .collect()
 }
 
-/// Moves the selection (or, editing one line's points, its chosen anchors).
+/// Moves the selection (or, editing one path's points, its chosen anchors).
 pub fn nudge(objects: &[MapObject], selection: &[String], nodes: &[usize], dx: f64, dy: f64) -> Vec<MapObject> {
     let mut out = objects.to_vec();
     if let ([id], false) = (selection, nodes.is_empty()) {
-        if let Some(MapObject::Line(l)) = out.iter_mut().find(|o| o.id() == id) {
+        return edit_path(objects, id, |path, _| {
             for &i in nodes {
-                if let Some(n) = l.nodes.get_mut(i) {
+                if let Some(n) = path.get_mut(i) {
                     n.p = [n.p[0] + dx, n.p[1] + dy];
                 }
             }
-        }
-        return out;
+        });
     }
     let all = with_descendants(selection.iter().map(String::as_str), objects);
     for o in &mut out {
@@ -289,77 +288,89 @@ pub fn move_layers(objects: &[MapObject], ids: &[String], target: &str, at: Wher
     Some(out)
 }
 
-fn edit_line(objects: &[MapObject], id: &str, f: impl FnOnce(&mut super::project::LineObject)) -> Vec<MapObject> {
+/// Changes the anchors of a line or a freehand building (told whether it's
+/// closed); a building's box follows its outline.
+fn edit_path(objects: &[MapObject], id: &str, f: impl FnOnce(&mut Vec<PathNode>, bool)) -> Vec<MapObject> {
     let mut out = objects.to_vec();
-    if let Some(MapObject::Line(l)) = out.iter_mut().find(|o| o.id() == id) {
-        f(l);
+    if let Some(o) = out.iter_mut().find(|o| o.id() == id)
+        && let Some(closed) = o.path().map(|(_, c)| c)
+    {
+        f(o.path_mut().unwrap(), closed);
+        if let MapObject::Building(b) = o {
+            super::project::fit_freehand(b);
+        }
     }
     out
 }
 
-/// Takes anchors out of a line; a line left with fewer than two goes.
+/// Takes anchors out of a path; one left with too few (two for a line,
+/// three for a building) goes.
 pub fn delete_nodes(objects: &[MapObject], id: &str, nodes: &[usize]) -> Vec<MapObject> {
-    let Some(MapObject::Line(l)) = objects.iter().find(|o| o.id() == id) else { return objects.to_vec() };
-    if l.nodes.len().saturating_sub(nodes.len()) < 2 {
+    let Some(o) = objects.iter().find(|o| o.id() == id) else { return objects.to_vec() };
+    let Some((path, _)) = o.path() else { return objects.to_vec() };
+    if path.len().saturating_sub(nodes.len()) < o.min_nodes() {
         return objects.iter().filter(|o| o.id() != id).cloned().collect();
     }
-    edit_line(objects, id, |l| {
+    let mut out = edit_path(objects, id, |path, _| {
         let mut i = 0;
-        l.nodes.retain(|_| {
+        path.retain(|_| {
             i += 1;
             !nodes.contains(&(i - 1))
         });
-        if l.nodes.len() < 3 {
-            l.closed = false;
-        }
-    })
+    });
+    if let Some(MapObject::Line(l)) = out.iter_mut().find(|o| o.id() == id)
+        && l.nodes.len() < 3
+    {
+        l.closed = false;
+    }
+    out
 }
 
 /// Corner: no handles. Smooth: handles along the neighbours' direction, a
 /// third of the way to each (as Illustrator's Convert Anchor draws them).
 pub fn convert_nodes(objects: &[MapObject], id: &str, nodes: &[usize], smooth: bool) -> Vec<MapObject> {
-    edit_line(objects, id, |l| {
-        let n = l.nodes.len();
+    edit_path(objects, id, |path, closed| {
+        let n = path.len();
         for &i in nodes {
             if i >= n {
                 continue;
             }
             if !smooth {
-                (l.nodes[i].inn, l.nodes[i].out) = (None, None);
+                (path[i].inn, path[i].out) = (None, None);
                 continue;
             }
-            let prev = l.nodes[if i > 0 {
+            let prev = path[if i > 0 {
                 i - 1
-            } else if l.closed {
+            } else if closed {
                 n - 1
             } else {
                 i
             }]
             .p;
-            let next = l.nodes[if i < n - 1 {
+            let next = path[if i < n - 1 {
                 i + 1
-            } else if l.closed {
+            } else if closed {
                 0
             } else {
                 i
             }]
             .p;
-            let p = l.nodes[i].p;
+            let p = path[i].p;
             let (mut tx, mut ty) = (next[0] - prev[0], next[1] - prev[1]);
             let len = tx.hypot(ty);
             let len = if len > 0.0 { len } else { 1.0 };
             (tx, ty) = (tx / len, ty / len);
             let d_prev = (p[0] - prev[0]).hypot(p[1] - prev[1]) / 3.0;
             let d_next = (next[0] - p[0]).hypot(next[1] - p[1]) / 3.0;
-            l.nodes[i].inn = (d_prev > 0.0).then_some([-tx * d_prev, -ty * d_prev]);
-            l.nodes[i].out = (d_next > 0.0).then_some([tx * d_next, ty * d_next]);
+            path[i].inn = (d_prev > 0.0).then_some([-tx * d_prev, -ty * d_prev]);
+            path[i].out = (d_next > 0.0).then_some([tx * d_next, ty * d_next]);
         }
     })
 }
 
 pub fn reverse_line(objects: &[MapObject], id: &str) -> Vec<MapObject> {
-    edit_line(objects, id, |l| {
-        l.nodes = l.nodes.iter().rev().map(|n| PathNode { p: n.p, inn: n.out, out: n.inn }).collect();
+    edit_path(objects, id, |path, _| {
+        *path = path.iter().rev().map(|n| PathNode { p: n.p, inn: n.out, out: n.inn }).collect();
     })
 }
 
@@ -440,5 +451,36 @@ mod tests {
         let n = nudge(&objects, &["a".into()], &[0], 1.0, 1.0);
         let MapObject::Line(l) = &n[0] else { panic!() };
         assert_eq!((l.nodes[0].p, l.nodes[1].p), ([1.0, 1.0], [10.0, 0.0]));
+    }
+
+    #[test]
+    fn a_freehand_buildings_anchors() {
+        use crate::pausemap::project::{BuildingObject, BuildingShape};
+        let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]];
+        let objects = vec![MapObject::Building(BuildingObject {
+            common: Common { id: "b".into(), ..Default::default() },
+            shape: BuildingShape::Freehand,
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            rotation: 0.0,
+            outline: 0.8,
+            dot: None,
+            nodes: corners.iter().map(|&p| PathNode::corner(p)).collect(),
+        })];
+        // Its box follows the outline as it changes.
+        let moved = nudge(&objects, &["b".into()], &[1, 2], 10.0, 0.0);
+        let MapObject::Building(b) = &moved[0] else { panic!() };
+        assert_eq!((b.x, b.y, b.w, b.h), (15.0, 5.0, 30.0, 10.0));
+        // Smooth anchors on a closed outline wrap round to the first.
+        let s = convert_nodes(&objects, "b", &[0], true);
+        let MapObject::Building(b) = &s[0] else { panic!() };
+        assert!(b.nodes[0].inn.is_some() && b.nodes[0].out.is_some());
+        let d = delete_nodes(&objects, "b", &[3]);
+        let MapObject::Building(b) = &d[0] else { panic!() };
+        assert_eq!(b.nodes.len(), 3);
+        // Fewer than three can't be a footprint.
+        assert!(delete_nodes(&objects, "b", &[2, 3]).is_empty());
     }
 }

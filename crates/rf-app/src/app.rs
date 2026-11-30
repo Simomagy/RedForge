@@ -110,7 +110,9 @@ impl Tab {
 /// see the question about unsaved changes; `REDFORGE_TEST_KEY=<key>` (`F1`,
 /// `ctrl+d`...) presses a key a second before; `REDFORGE_TEST_HOVER=x,y`
 /// keeps the mouse at that point of the window (fractions of its size) for
-/// the last two seconds.
+/// the last two seconds. `REDFORGE_TEST_GESTURES` plays clicks, drags and
+/// keys over the last ten seconds (see [`test_gestures`]) and logs the undo
+/// steps they made.
 struct AutoShot {
     open: String,
     out: PathBuf,
@@ -130,8 +132,58 @@ struct AutoShot {
     again: Option<PathBuf>,
     tab_shown: bool,
     objects_search: Option<String>,
+    /// `REDFORGE_TEST_GESTURES`, and its frames once the window's size is
+    /// known.
+    gestures: Option<(String, Option<std::collections::VecDeque<Vec<egui::Event>>>)>,
     opened: Option<Instant>,
     requested: bool,
+}
+
+/// A frame's events each for `;`-separated steps at fractions of the
+/// window: `move:x,y`, `click:x,y`, `sclick:x,y` (with Shift),
+/// `drag:x,y>x,y` and `key:<name>`, with a pause after each (no double
+/// clicks).
+fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<egui::Event>> {
+    use egui::{Event, Modifiers, PointerButton};
+    let at = |s: &str| -> Option<egui::Pos2> {
+        let v: Vec<f32> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        (v.len() == 2).then(|| r.min + egui::vec2(r.width() * v[0], r.height() * v[1]))
+    };
+    let button =
+        |pos, pressed, modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    let mut frames = std::collections::VecDeque::new();
+    for step in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (kind, arg) = step.split_once(':').unwrap_or((step, ""));
+        match kind {
+            "move" if at(arg).is_some() => frames.push_back(vec![Event::PointerMoved(at(arg).unwrap())]),
+            "click" | "sclick" if at(arg).is_some() => {
+                let (p, m) = (at(arg).unwrap(), if kind == "sclick" { Modifiers::SHIFT } else { Modifiers::NONE });
+                frames.push_back(vec![Event::ModifiersChanged(m), Event::PointerMoved(p)]);
+                frames.push_back(vec![button(p, true, m)]);
+                frames.push_back(vec![button(p, false, m)]);
+                frames.push_back(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+            }
+            "drag" if arg.split_once('>').is_some_and(|(a, b)| at(a).is_some() && at(b).is_some()) => {
+                let (a, b) = arg.split_once('>').map(|(a, b)| (at(a).unwrap(), at(b).unwrap())).unwrap();
+                frames.push_back(vec![Event::PointerMoved(a)]);
+                frames.push_back(vec![button(a, true, Modifiers::NONE)]);
+                for k in 1..=8 {
+                    frames.push_back(vec![Event::PointerMoved(a + (b - a) * (k as f32 / 8.0))]);
+                }
+                frames.push_back(vec![button(b, false, Modifiers::NONE)]);
+            }
+            "key" if egui::Key::from_name(arg).is_some() => {
+                let key = egui::Key::from_name(arg).unwrap();
+                for pressed in [true, false] {
+                    let modifiers = Modifiers::NONE;
+                    frames.push_back(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+                }
+            }
+            _ => log::warn!("REDFORGE_TEST_GESTURES: what's {step:?}?"),
+        }
+        frames.extend(std::iter::repeat_with(Vec::new).take(20));
+    }
+    frames
 }
 
 /// Points a world map at a place (`Valentine`) or a camera (`x,y,z[,yaw,pitch]`),
@@ -285,6 +337,7 @@ impl RedForgeApp {
                 }),
                 tab_shown: false,
                 objects_search: std::env::var("REDFORGE_OBJECTS_SEARCH").ok(),
+                gestures: std::env::var("REDFORGE_TEST_GESTURES").ok().map(|s| (s, None)),
                 opened: None,
                 requested: false,
             }),
@@ -1523,6 +1576,22 @@ impl eframe::App for RedForgeApp {
         {
             let r = ctx.content_rect();
             raw.events.push(egui::Event::PointerMoved(r.min + egui::vec2(r.width() * x, r.height() * y)));
+        }
+        // REDFORGE_TEST_GESTURES: a frame's events at a time.
+        if let Some(a) = &mut self.auto
+            && a.opened.is_some_and(|t| t.elapsed().as_secs_f32() > a.delay - 10.0)
+            && let Some((spec, frames)) = &mut a.gestures
+        {
+            let frames = frames.get_or_insert_with(|| test_gestures(spec, ctx.content_rect()));
+            if let Some(events) = frames.pop_front() {
+                raw.events.extend(events);
+                if frames.is_empty()
+                    && let Some(ed) = &self.editor
+                {
+                    log::info!("test gestures: undo has {:?}", ed.undo_labels().collect::<Vec<_>>());
+                }
+                ctx.request_repaint();
+            }
         }
         // The game folder's screenshot: no clicks from the real mouse.
         if self.auto.as_ref().is_some_and(|a| a.open == "folder") {

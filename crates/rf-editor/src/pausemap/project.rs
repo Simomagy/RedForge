@@ -117,6 +117,8 @@ pub enum BuildingShape {
     T,
     Courtyard,
     Station,
+    /// Drawn with the pen: its own outline, straight or curved.
+    Freehand,
 }
 
 /// A footprint: its outline in the line family, a grey fill in the relief one.
@@ -125,7 +127,7 @@ pub struct BuildingObject {
     #[serde(flatten)]
     pub common: Common,
     pub shape: BuildingShape,
-    /// The centre.
+    /// The centre (a freehand one's bounds', kept by [`fit_freehand`]).
     pub x: f64,
     pub y: f64,
     /// Map units.
@@ -138,6 +140,32 @@ pub struct BuildingObject {
     /// A station's centre dot's diameter; 30% of the ring when not set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dot: Option<f64>,
+    /// A freehand one's outline, always closed: Bézier anchors in map units.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<PathNode>,
+}
+
+impl BuildingObject {
+    pub fn is_freehand(&self) -> bool {
+        self.shape == BuildingShape::Freehand
+    }
+}
+
+/// A freehand building's centre and size made its outline's bounds, so
+/// that what reads only the box (the web app, a shape picked instead) has
+/// it right.
+pub fn fit_freehand(b: &mut BuildingObject) {
+    if !b.is_freehand() || b.nodes.is_empty() {
+        return;
+    }
+    let pts = super::path::flatten(&b.nodes, true);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for [x, y] in pts {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    (b.x, b.y, b.w, b.h, b.rotation) =
+        (round((x0 + x1) / 2.0), round((y0 + y1) / 2.0), round((x1 - x0).max(1.0)), round((y1 - y0).max(1.0)), 0.0);
 }
 
 /// A picture turned into ink: its dark pixels (or light ones, inverted)
@@ -204,14 +232,37 @@ impl MapObject {
     pub fn is_group(&self) -> bool {
         matches!(self, MapObject::Group(_))
     }
+    pub fn is_line(&self) -> bool {
+        matches!(self, MapObject::Line(_))
+    }
     /// The centre and rotation of the ones placed by their centre.
     pub fn boxed(&self) -> Option<(f64, f64, f64)> {
         match self {
             MapObject::Label(o) => Some((o.x, o.y, o.rotation)),
-            MapObject::Building(o) => Some((o.x, o.y, o.rotation)),
+            MapObject::Building(o) if !o.is_freehand() => Some((o.x, o.y, o.rotation)),
             MapObject::Stamp(o) => Some((o.x, o.y, o.rotation)),
             _ => None,
         }
+    }
+    /// The anchors of what's a path (a line, a freehand building) and
+    /// whether it's closed.
+    pub fn path(&self) -> Option<(&[PathNode], bool)> {
+        match self {
+            MapObject::Line(l) => Some((&l.nodes, l.closed)),
+            MapObject::Building(b) if b.is_freehand() => Some((&b.nodes, true)),
+            _ => None,
+        }
+    }
+    pub fn path_mut(&mut self) -> Option<&mut Vec<PathNode>> {
+        match self {
+            MapObject::Line(l) => Some(&mut l.nodes),
+            MapObject::Building(b) if b.is_freehand() => Some(&mut b.nodes),
+            _ => None,
+        }
+    }
+    /// The fewest anchors it can have (a building's outline needs three).
+    pub fn min_nodes(&self) -> usize {
+        if matches!(self, MapObject::Building(_)) { 3 } else { 2 }
     }
 }
 
@@ -285,13 +336,14 @@ pub const LABEL_PRESETS: [LabelPreset; 4] = [
     },
 ];
 
-pub const BUILDING_SHAPES: [(BuildingShape, &str); 6] = [
+pub const BUILDING_SHAPES: [(BuildingShape, &str); 7] = [
     (BuildingShape::Rect, "Block"),
     (BuildingShape::L, "L-shape"),
     (BuildingShape::U, "U-shape"),
     (BuildingShape::T, "T-shape"),
     (BuildingShape::Courtyard, "Courtyard"),
     (BuildingShape::Station, "Station"),
+    (BuildingShape::Freehand, "Freehand"),
 ];
 
 /// Saved objects brought up to date, as JSON:

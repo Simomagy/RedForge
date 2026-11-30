@@ -195,6 +195,7 @@ pub fn import(
                     rotation: rot,
                     outline: num(value, "line_width", 0.75).clamp(0.25, 3.0),
                     dot: None,
+                    nodes: Vec::new(),
                 })
             }),
             "cover" | "line_erase" => {

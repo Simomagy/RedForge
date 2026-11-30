@@ -8,6 +8,18 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Freehand** buildings on the pause map: with the Building tool's
+  Freehand shape a footprint's outline is drawn as the Pen draws a line (a
+  click for a corner, a drag for a curve, Shift for 45° steps; the first
+  anchor or Enter finishes it, Backspace takes the last anchor back), and
+  it's filled and outlined like the game's. Direct select moves its anchors
+  and handles, Alt+click adds an anchor or turns one smooth or a corner, and
+  Properties' Shape turns a block, L, U or T into a freehand one to reshape
+  (or a freehand one back into a preset filling its bounds).
+- The Building tool's shape and the Pen's style are on the pause map's
+  toolbar while the tool is chosen, not only in Properties.
+
 ## [2.9.2] - 2026-11-30
 
 ### Added

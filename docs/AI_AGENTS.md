@@ -411,7 +411,11 @@ rf pausemap-export map-project.json -o my_map_tiles   # a RedM resource with the
     Bézier `nodes` whose handles are relative to their point.
   - `label`: `size` is the em in map units. The presets are region 52, town
     29, place 18.
-  - `building`: `shape` is `rect`, `l`, `u`, `t`, `courtyard` or `station`.
+  - `building`: `shape` is `rect`, `l`, `u`, `t`, `courtyard` or `station`,
+    placed by `x`, `y` (the centre), `w`, `h` and `rotation`; or
+    `freehand`, whose outline is Bézier `nodes` like a line's, always
+    closed, in map units (`x`, `y`, `w`, `h` are then its bounds, kept by
+    RedForge). The Map Editor web app doesn't know `freehand`.
   - `stamp`: a picture, kept inline in `images` as a data URL.
   - `erase`: `target` is `text`, `lines` or `relief`; `points`; `radius`.
   - `group`: members name it in `group`.

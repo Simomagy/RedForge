@@ -25,7 +25,7 @@ pub use gpu::Camera;
 pub enum Tool {
     /// V: layers, moved, scaled and turned.
     Select,
-    /// A: a line's anchors and handles.
+    /// A: the anchors and handles of a line or a freehand building.
     Direct,
     /// P: lines with curves.
     Pen,
@@ -33,7 +33,7 @@ pub enum Tool {
     Erase,
     /// T: labels.
     Text,
-    /// B: building footprints.
+    /// B: building footprints (a freehand one drawn as the pen draws).
     Building,
     /// H: drags the map.
     Hand,
@@ -43,7 +43,8 @@ pub enum Tool {
 pub struct PauseMap {
     /// Selected layers (objects or groups), the last the one Properties shows.
     pub selection: Vec<String>,
-    /// The chosen anchors of the selected line, editing its points.
+    /// The chosen anchors of the selected line (or freehand building),
+    /// editing its points.
     pub nodes: Vec<usize>,
     pub tool: Tool,
     pub line_style: LineStyle,
@@ -150,10 +151,8 @@ impl PauseMap {
         let (ids, anchors): (std::collections::HashSet<String>, Option<usize>) = {
             let objects = self.objects(ed);
             let index = index_of(objects);
-            let anchors = match self.primary().and_then(|id| index.get(id).copied()) {
-                Some(MapObject::Line(l)) => Some(l.nodes.len()),
-                _ => None,
-            };
+            let anchors =
+                self.primary().and_then(|id| index.get(id).copied()).and_then(MapObject::path).map(|(n, _)| n.len());
             (objects.iter().map(|o| o.id().to_owned()).collect(), anchors)
         };
         let before = self.selection.len();
