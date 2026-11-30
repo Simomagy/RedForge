@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.9.2] - 2026-11-30
+
 ### Added
 - **Place in** is on the map's toolbar, outlined while placing, and at the
   top of Objects: the ymap or interior that placed and pasted objects go in,
@@ -663,7 +665,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.9.1...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.9.2...HEAD
+[2.9.2]: https://github.com/Simomagy/RedForge/compare/v2.9.1...v2.9.2
 [2.9.1]: https://github.com/Simomagy/RedForge/compare/v2.9.0...v2.9.1
 [2.9.0]: https://github.com/Simomagy/RedForge/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/Simomagy/RedForge/compare/v2.7.0...v2.8.0
