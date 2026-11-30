@@ -35,6 +35,13 @@ rf-editor = { path = "../rf-editor" }
 rf-world = { path = "../rf-world" }
 transform-gizmo-egui = "0.11"
 mint = "0.5"
+# Updates: GitHub's releases over HTTPS (rustls, its own roots), their
+# checksums' ed25519 signature, the versions compared.
+ureq = "3"
+serde_json = "1"
+sha2 = "0.10"
+ed25519-dalek = "2"
+semver = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Where the launchers installed the game.
@@ -90,3 +97,7 @@ assets = [
     ["../../README.md", "usr/share/doc/redforge/", "644"],
     ["../../CHANGELOG.md", "usr/share/doc/redforge/", "644"],
 ]
+
+[dev-dependencies]
+# The release key's secret half, for examples/release_key.rs.
+getrandom = "0.3"

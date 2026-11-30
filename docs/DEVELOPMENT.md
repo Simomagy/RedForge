@@ -135,12 +135,39 @@ A release, then:
 1. Move `[Unreleased]` to `[x.y.z] - <date>` in `CHANGELOG.md` (with its link
    at the bottom), bump the version in the places above, commit.
 2. Tag it: `git tag vx.y.z && git push origin master vx.y.z`.
-3. Build: `packaging/linux/build.sh all`, `packaging/flatpak/build.sh`,
-   `packaging/windows/build-msi.sh`.
-4. Make the GitHub release from the tag, its notes the version's changelog
-   section, and attach `target/dist/*` and `target/msi/*.msi`.
-5. The AUR: put the tarball's checksum in
+3. `packaging/release.sh --publish`: it builds the Linux packages and the
+   MSI, lists their checksums in `SHA256SUMS` and signs it
+   (`SHA256SUMS.sig`), takes the version's section of `CHANGELOG.md` as the
+   notes and makes the GitHub release with all of them (`gh`). Without
+   `--publish` it only prepares `target/release-x.y.z/`; `--skip-build` uses
+   the packages already built. The Flatpak bundle (`packaging/flatpak/build.sh`)
+   is apart, if wanted.
+4. The AUR: put the tarball's checksum (the script prints it) in
    `packaging/aur/redforge-bin/PKGBUILD` (`updpkgsums`), regenerate both
    `.SRCINFO` files (`makepkg --printsrcinfo > .SRCINFO`) and push each package
    to its own AUR repository (`git clone ssh://aur@aur.archlinux.org/<name>.git`,
    copy the two files in, commit, push).
+
+### Updates and the release key
+
+RedForge checks GitHub's releases when it starts (`crates/rf-app/src/update/`)
+and installs a new version only from files whose checksums are in a
+`SHA256SUMS` signed by the release key (ed25519): the public half is in
+`crates/rf-app/src/update/release.rs` (`PUBLIC_KEYS`), the secret half on the
+maintainer's computer, by default `~/.config/redforge-release/update-signing.key`
+(`REDFORGE_SIGNING_KEY` for another), and `release.sh` signs with it. Keep a
+copy of it somewhere safe and never commit it: a lost key means the
+RedForges out there can't take an update any more (they'd need installing
+by hand). To change keys, add the new public half to `PUBLIC_KEYS` in a
+release signed with the old key, then sign with the new one.
+
+A release without `SHA256SUMS` and its signature (one made by hand, as they
+were before the updater) is shown but can only be downloaded from its page. The versions before
+the updater (2.9.2 and older) have to install the first one with it by hand.
+
+To try the updater without GitHub: `REDFORGE_UPDATE_URL` (a releases list
+like GitHub's, from a local server or `file:<json>`), `REDFORGE_UPDATE_METHOD`
+(`appimage:<file>`, `deb`, `msi`, `pacman`, `page`) and
+`REDFORGE_TEST_WHATS_NEW=<version>` (What's new as if that one ran last); the
+`release_key` example (`cargo run -p rf-app --example release_key`) makes
+keys, signs and verifies.

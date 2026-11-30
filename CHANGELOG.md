@@ -9,6 +9,19 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 ## [Unreleased]
 
 ### Added
+- **Updates**: a few seconds after it starts (and every six hours while it
+  runs), RedForge asks GitHub whether there's a newer version. If there is, a
+  window shows what changed in every version since yours, with **Update and
+  restart**: the new version is downloaded, checked against the release's
+  signed checksums and installed, and RedForge starts again. It works for
+  the Windows installer (Windows asks for permission to install), the
+  AppImage (replaced where it is) and the .deb (apt, asking for your
+  password); from the AUR it shows the command to run, and anything else
+  gets the release's page. **Later** leaves a badge in the menu bar, **Skip
+  this version** leaves that version out. Help has **Check for updates…**,
+  **What's new** and the check at start (on by default) to turn off.
+- **What's new**: after an update, RedForge shows once what changed since
+  the version you ran before.
 - **Freehand** buildings on the pause map: with the Building tool's
   Freehand shape a footprint's outline is drawn as the Pen draws a line (a
   click for a corner, a drag for a curve, Shift for 45° steps; the first

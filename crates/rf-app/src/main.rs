@@ -22,6 +22,7 @@ mod session;
 mod settings;
 mod theme;
 mod tour;
+mod update;
 mod viewers;
 #[cfg(target_os = "linux")]
 mod wayland_drop;

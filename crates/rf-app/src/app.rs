@@ -283,6 +283,8 @@ pub struct RedForgeApp {
     reopen_world: bool,
     /// Frames since the start, to look at the window's size once.
     frames: u32,
+    /// New versions: the check, the update window, What's new.
+    update: crate::update::Updater,
 }
 
 /// The setting that's set once the tour was seen (or skipped).
@@ -345,6 +347,8 @@ impl RedForgeApp {
         };
         let tile_size = settings.get(crate::objects::TILE_SIZE).and_then(|v| v.parse().ok());
         let browser = Browser::new(&mut settings, std::env::var("REDFORGE_FILES_SEARCH").unwrap_or_default());
+        let known_user = settings.get(TOUR_DONE).is_some();
+        let update = crate::update::Updater::new(&mut settings, known_user);
         let mut app = Self {
             auto,
             settings,
@@ -389,6 +393,7 @@ impl RedForgeApp {
             title: "RedForge".into(),
             reopen_world: false,
             frames: 0,
+            update,
         };
         // The layout, the world map and the tools as they were last time.
         if app.keeps_session() {
@@ -1550,10 +1555,18 @@ impl eframe::App for RedForgeApp {
         }
     }
 
+    /// The update's last step, if one is ready (the MSI installed, the new
+    /// version started).
+    fn on_exit(&mut self) {
+        self.update.on_exit();
+    }
+
     /// Closing the window (its X, Alt+F4, File > Quit) asks first when files
     /// have unsaved changes; here, as this runs when the window is minimised
     /// too.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update.poll(ctx);
+        self.update.still_running(self.project_pane.asking());
         if ctx.input(|i| i.viewport().close_requested())
             && !self.quitting
             && self.auto.as_ref().is_none_or(|a| a.quit_test.is_some())
@@ -1861,13 +1874,20 @@ impl eframe::App for RedForgeApp {
                         ui.close();
                     }
                     ui.separator();
+                    self.update.help_menu(ui, &mut self.settings);
+                    ui.separator();
                     if ui.button("About RedForge").clicked() {
                         self.about_open = true;
                         ui.close();
                     }
                 });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.update.badge(ui));
             });
         });
+        // The update's window and What's new (once the loading screen has gone).
+        if self.update.windows(ctx, &mut self.settings, game_ready && self.loading.is_none()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
 
         if game_ready {
             self.mode_switch(ctx);

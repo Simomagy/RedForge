@@ -72,6 +72,13 @@ You need **Red Dead Redemption 2** installed (Steam, Rockstar Games Launcher
 or Epic): RedForge reads its files and never changes them. The GPU needs
 Vulkan (Linux) or DirectX 12 / Vulkan (Windows).
 
+**Updates**: when it starts, RedForge asks GitHub for its latest release
+(nothing about you is sent). A new version shows what changed, and one click
+installs it and restarts, from the Windows installer, the AppImage or the
+.deb; the AUR packages update through the AUR, and the Flatpak and builds
+from source from the release's page. Turn the check off in **Help > Check for
+updates at start**.
+
 ## Getting started
 
 1. Start RedForge and choose the game folder, the one with `RDR2.exe` (found
