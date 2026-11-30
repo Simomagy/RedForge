@@ -181,7 +181,8 @@ Things to get right in a ymap you write:
 - **`rotation` is the inverse of the entity's orientation**: world = R(q)ᵀ ·
   local + position. For a heading of θ about z, write the quaternion of −θ.
 - **`flags` 1572864** (0x180000: casts static and dynamic shadows) is what
-  the game's props have. RedForge warns about interior entities without it.
+  the game's props have. RedForge gives it to what it puts in an interior,
+  and Properties offers to add it to an interior's entities that lack it.
 - **`id`** (the guid) must be unique: make a random 64-bit one for each new
   entity.
 - **`lodDist`** is how far it draws (metres). A standalone prop is

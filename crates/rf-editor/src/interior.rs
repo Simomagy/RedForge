@@ -140,8 +140,11 @@ pub fn remove(mlo: &mut DataBag, slots: &[Slot]) {
 
 /// Adds a new plain entity at `position` (in the interior's space), attached
 /// to the room it's in: the first room but limbo (room 0) whose box holds the
-/// position, else the first room after limbo, else limbo. Returns its slot.
-pub fn add(mlo: &mut DataBag, entity: DataBag, position: [f32; 3]) -> Slot {
+/// position, else the first room after limbo, else limbo. It gets the flags
+/// the game's interior entities have ([`USUAL_ENTITY_FLAGS`]) if it has
+/// neither. Returns its slot.
+pub fn add(mlo: &mut DataBag, mut entity: DataBag, position: [f32; 3]) -> Slot {
+    give_usual_flags(&mut entity);
     let list = lod::entities_mut(mlo);
     let index = list.len();
     list.push(Some(entity));
@@ -278,8 +281,10 @@ pub fn room_after_move(mlo: &DataBag, slot: Slot, position: [f32; 3]) -> Option<
 }
 
 /// Adds a copy of an interior entity next to it: a plain entity goes in the
-/// same rooms and portals, a set entity in the same room. Returns its slot.
-pub fn duplicate(mlo: &mut DataBag, from: Slot, copy: DataBag) -> Option<Slot> {
+/// same rooms and portals, a set entity in the same room. Like [`add`], the
+/// copy gets the usual flags. Returns its slot.
+pub fn duplicate(mlo: &mut DataBag, from: Slot, mut copy: DataBag) -> Option<Slot> {
+    give_usual_flags(&mut copy);
     match from.set {
         None => {
             let list = lod::entities_mut(mlo);
@@ -327,6 +332,36 @@ pub struct Lighting {
 /// The flags nearly all of the game's interior entities have.
 pub const USUAL_ENTITY_FLAGS: u32 = 0x0018_0000;
 
+/// Whether an interior entity has neither of [`USUAL_ENTITY_FLAGS`].
+pub fn lacks_usual_flags(def: &DataBag) -> bool {
+    def.u32("flags") & USUAL_ENTITY_FLAGS == 0
+}
+
+/// Gives an entity [`USUAL_ENTITY_FLAGS`] if it has neither (its other flags
+/// kept); returns whether it changed.
+fn give_usual_flags(def: &mut DataBag) -> bool {
+    let lacks = lacks_usual_flags(def);
+    if lacks {
+        def.set_u32("flags", def.u32("flags") | USUAL_ENTITY_FLAGS);
+    }
+    lacks
+}
+
+/// Gives every entity of an interior, its sets' too, that has neither of
+/// [`USUAL_ENTITY_FLAGS`] both; returns how many changed.
+pub fn add_usual_flags(mlo: &mut DataBag) -> usize {
+    let mut n = 0;
+    for def in lod::entities_mut(mlo).iter_mut().flatten() {
+        n += usize::from(give_usual_flags(def));
+    }
+    for set in mlo.bags_mut(ENTITY_SETS).into_iter().flatten().flatten() {
+        for def in lod::entities_mut(set).iter_mut().flatten() {
+            n += usize::from(give_usual_flags(def));
+        }
+    }
+    n
+}
+
 impl Lighting {
     pub fn is_complete(&self) -> bool {
         self.no_time_cycle.is_empty() && self.no_probe.is_empty() && self.unflagged == 0
@@ -348,7 +383,7 @@ pub fn lighting(mlo: &DataBag) -> Lighting {
     let sets = mlo.bags(ENTITY_SETS).unwrap_or_default().iter().flatten();
     for def in lod::entities(mlo).iter().chain(sets.flat_map(lod::entities)).flatten() {
         l.entities += 1;
-        l.unflagged += usize::from(def.u32("flags") & USUAL_ENTITY_FLAGS == 0);
+        l.unflagged += usize::from(lacks_usual_flags(def));
     }
     l
 }
@@ -496,6 +531,26 @@ mod tests {
         // Four plain entities and two in a set, one of them flagged.
         assert_eq!((l.unflagged, l.entities), (5, 6));
         assert!(!l.is_complete());
+    }
+
+    #[test]
+    fn interior_entities_get_the_usual_flags() {
+        let mut m = mlo();
+        let flags = |m: &DataBag, k: usize| entity(m, slot(m, k).unwrap()).unwrap().u32("flags");
+        // One with a flag of its own, one with just one of the two.
+        lod::entities_mut(&mut m)[0].as_mut().unwrap().set_u32("flags", 32);
+        lod::entities_mut(&mut m)[1].as_mut().unwrap().set_u32("flags", 0x0010_0000);
+        assert_eq!(add_usual_flags(&mut m), 5, "all but the one with one of them, sets' too");
+        assert_eq!(flags(&m, 0), USUAL_ENTITY_FLAGS | 32);
+        assert_eq!(flags(&m, 1), 0x0010_0000);
+        assert_eq!(flags(&m, 5), USUAL_ENTITY_FLAGS);
+        assert_eq!(add_usual_flags(&mut m), 0);
+        // New ones and copies come with them.
+        let added = add(&mut m, Meta::create("CEntityDef").unwrap(), [0.0; 3]);
+        assert_eq!(entity(&m, added).unwrap().u32("flags"), USUAL_ENTITY_FLAGS);
+        let copy = duplicate(&mut m, Slot { set: Some(0), index: 0 }, Meta::create("CEntityDef").unwrap()).unwrap();
+        assert_eq!(entity(&m, copy).unwrap().u32("flags"), USUAL_ENTITY_FLAGS);
+        assert_eq!(lighting(&m).unflagged, 0);
     }
 
     #[test]

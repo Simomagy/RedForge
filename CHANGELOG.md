@@ -8,6 +8,24 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Place in** is on the map's toolbar, outlined while placing, and at the
+  top of Objects: the ymap or interior that placed and pasted objects go in,
+  in the accent. While placing, a note by the mouse says where a click puts
+  the object, and warns when the point is in the rooms of one of the
+  project's interiors and Place in is a ymap (or another interior), and when
+  it's outside the rooms of the interior chosen. Ctrl+V says where it
+  pasted.
+- Objects placed, pasted or moved into an interior, and copies made in one,
+  get the flags nearly all of the game's interior objects have (0x180000),
+  their other flags kept. For the objects already in one of the project's
+  interiors, Properties says how many lack them, with **Add the flags** to
+  give them all at once (one undo step).
+
+### Fixed
+- The map's toolbar goes on a second row when the map is too narrow for it,
+  instead of cutting off what's at its end.
+
 ## [2.9.1] - 2026-11-29
 
 ### Added

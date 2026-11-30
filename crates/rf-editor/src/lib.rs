@@ -1582,6 +1582,75 @@ impl Editor {
 
     /// The interior an instance places (a `CMloInstanceDef` of a ymap): its
     /// ymap and ytyp opened.
+    /// Where placed and pasted objects go, by name: the interior chosen in
+    /// Place in (`true`, named "ymap > interior"), or the target ymap.
+    pub fn place_destination(&self) -> Option<(String, bool)> {
+        if let Some(i) = self.place_interior {
+            return self.placed_interiors().into_iter().find(|(id, _)| *id == i).map(|(_, n)| (n, true));
+        }
+        let t = self.target?;
+        self.map(t).map(|m| (m.file_name.clone(), false))
+    }
+
+    /// The interior placed in the edited ymaps whose rooms (but limbo, the
+    /// outside) hold a point of the world: the one what's placed there
+    /// belongs to. Opens the interiors' ytyps.
+    pub fn interior_at(&mut self, at: glam::Vec3) -> Option<EntityId> {
+        for (id, _) in self.placed_interiors() {
+            let Ok(r) = self.interior_target(id) else { continue };
+            let local = Self::to_interior(&r, Placement { position: at, ..Default::default() }).position;
+            let mlo = interior::archetypes(&self.types[&r.ytyp].root).get(r.archetype).and_then(Option::as_ref);
+            if mlo.is_some_and(|mlo| interior::room_at(mlo, local.into()).is_some()) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Whether an archetype is the project's: from a ytyp of the project, not
+    /// the game's.
+    fn is_own_archetype(&self, archetype: u32) -> bool {
+        let Some(a) = self.data.archetypes.get(&archetype) else { return false };
+        self.base_data.archetypes.get(&archetype).is_none_or(|b| b.ytyp != a.ytyp)
+    }
+
+    /// For an interior of the project's own, the one `id` is in or places: how
+    /// many of its entities have neither of the flags the game's interior
+    /// entities have ([`interior::USUAL_ENTITY_FLAGS`]), and how many it has.
+    /// `None` for the game's interiors, and for what isn't in one.
+    pub fn interior_flags(&self, id: EntityId) -> Option<(usize, usize)> {
+        if id.batch_instance().is_some() {
+            return None;
+        }
+        let def = lod::entities(&self.map(id.node)?.root).get(id.entity as usize)?.as_ref()?;
+        if !placement::is_mlo_instance(def) || !self.is_own_archetype(def.hash("archetypeName")) {
+            return None;
+        }
+        let l = interior::lighting(self.interior_archetype(id)?);
+        Some((l.unflagged, l.entities))
+    }
+
+    /// Gives the entities of the interior `id` is in or places that have
+    /// neither of the usual flags both (see [`Editor::interior_flags`]): one
+    /// step. Returns how many changed.
+    pub fn add_interior_flags(&mut self, id: EntityId) -> Result<usize, String> {
+        if id.batch_instance().is_some() {
+            return Err("that isn't in an interior".into());
+        }
+        let r = self.interior_target(EntityId { interior_entity: u32::MAX, ..id })?;
+        let mut root = (*self.types[&r.ytyp].root).clone();
+        let mlo = interior::archetypes_mut(&mut root)
+            .and_then(|l| l.get_mut(r.archetype))
+            .and_then(Option::as_mut)
+            .ok_or("interior not found")?;
+        let n = interior::add_usual_flags(mlo);
+        if n > 0 {
+            let selection = self.selection.clone();
+            self.commit("Interior flags", vec![(DocKey::Types(r.ytyp), root)], selection);
+        }
+        Ok(n)
+    }
+
     fn interior_target(&mut self, instance: EntityId) -> Result<InteriorRef, String> {
         if instance.interior_entity != u32::MAX || instance.batch_instance().is_some() {
             return Err("that isn't an interior".into());

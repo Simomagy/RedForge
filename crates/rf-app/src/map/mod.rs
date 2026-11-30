@@ -475,7 +475,7 @@ impl MapView {
         bar.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if let Some(editor) = world_editor.as_deref_mut() {
-                    theme::group(ui, |ui| {
+                    theme::bar_group(ui, "mode", false, |ui| {
                         egui::ComboBox::from_id_salt(("mode", &self.path))
                             .selected_text(icon_text(icon::CROSSHAIR, tools.mode.name()))
                             .show_ui(ui, |ui| {
@@ -488,7 +488,7 @@ impl MapView {
                             .response
                             .on_hover_text("Selection mode: what the map shows and selects");
                     });
-                    theme::group(ui, |ui| {
+                    theme::bar_group(ui, "tools", false, |ui| {
                         for (tool, glyph, tip) in [
                             (Tool::Select, icon::CURSOR, "Select (V): right click or click"),
                             (Tool::Move, icon::ARROWS_OUT_CARDINAL, "Move the selection (Q)"),
@@ -501,7 +501,10 @@ impl MapView {
                             }
                         }
                     });
-                    theme::group(ui, |ui| {
+                    theme::bar_group(ui, "place-in", tools.tool == Tool::Place, |ui| {
+                        crate::objects::place_in_ui(ui, editor, "map");
+                    });
+                    theme::bar_group(ui, "gizmo", false, |ui| {
                         let (glyph, tip) = if tools.local {
                             (icon::CUBE_FOCUS, "Gizmo along the object's axes (.)")
                         } else {
@@ -532,7 +535,7 @@ impl MapView {
                             .response
                             .on_hover_text("Snap turns to");
                     });
-                    theme::group(ui, |ui| {
+                    theme::bar_group(ui, "undo", false, |ui| {
                         let undo = editor.undo_labels().next().map(|l| format!("Undo {l} (Ctrl+Z)"));
                         let undone = ui
                             .add_enabled_ui(undo.is_some(), |ui| {
@@ -562,7 +565,7 @@ impl MapView {
                             tools.redo(editor);
                         }
                     });
-                    theme::group(ui, |ui| {
+                    theme::bar_group(ui, "blender", false, |ui| {
                         // Edit in Blender, with a dot that's lit while a Blender listens.
                         let any = !editor.selection().is_empty();
                         let tip = match (tools.blender_connected, any) {
@@ -584,7 +587,7 @@ impl MapView {
                             tools.blender = true;
                         }
                     });
-                    theme::group(ui, |ui| {
+                    theme::bar_group(ui, "go-to", false, |ui| {
                         let places = editor.world.places();
                         ui.menu_button(icon_text(icon::MAP_PIN, "Go to"), |ui| {
                             ui.set_min_width(220.0);
@@ -649,7 +652,7 @@ impl MapView {
                     });
                 }
                 // What's set once in a while: the speed, the exposure, the scripted maps.
-                theme::group(ui, |ui| {
+                theme::bar_group(ui, "view", false, |ui| {
                     let gear = egui::RichText::new(icon::GEAR_SIX).size(theme::SIZE + 1.0);
                     ui.menu_button(gear, |ui| {
                         ui.set_min_width(240.0);
@@ -1313,7 +1316,60 @@ impl MapView {
             let stroke = Stroke::new(1.5, egui::Color32::from_rgb(90, 200, 255));
             tools::draw_box(&painter, camera, rect, p.matrix(), a.bb_min.into(), a.bb_max.into(), stroke);
         }
+        // Where a click puts it, by the mouse.
+        if tools.tool == Tool::Place
+            && tools.place_archetype.is_some()
+            && let Some(mouse) = response.hover_pos()
+        {
+            let point = tools
+                .hover_point
+                .unwrap_or_else(|| camera.ray(tools::to_ndc(rect, mouse)).at(tools.place_distance(editor)));
+            let at = tools.place_at(editor, point, self.camera.yaw).map_or(point, |p| p.position);
+            place_note(&painter, editor, mouse, at, ui.visuals().warn_fg_color);
+        }
         tools.paint_gizmo(ui, rect);
+    }
+}
+
+/// The place tool's note by the mouse: the ymap or interior a click puts the
+/// object in, and a warning when the point is in the rooms of an interior
+/// other than that.
+fn place_note(painter: &egui::Painter, editor: &mut Editor, mouse: egui::Pos2, at: Vec3, warn: egui::Color32) {
+    use crate::theme::icon;
+    let short = |n: &str| n.rsplit(" > ").next().unwrap_or(n).to_owned();
+    let inside = editor.interior_at(at);
+    let inside_name = inside.and_then(|i| editor.placed_interiors().into_iter().find(|(id, _)| *id == i));
+    let inside_name = inside_name.map(|(_, n)| short(&n)).unwrap_or_default();
+    let (line, note) = match editor.place_destination() {
+        None => (format!("{}  Nowhere yet", icon::WARNING), Some("Choose where it goes in Place in".to_owned())),
+        Some((name, false)) => (
+            format!("{}  {name}.ymap", icon::MAP_TRIFOLD),
+            inside.map(|_| format!("This is inside {inside_name}: choose it in Place in")),
+        ),
+        Some((name, true)) => {
+            let note = match inside {
+                Some(i) if Some(i) == editor.place_interior => None,
+                Some(_) => Some(format!("This is inside {inside_name}, not this one")),
+                None => Some("Not in one of its rooms".to_owned()),
+            };
+            (format!("{}  {}", icon::HOUSE, short(&name)), note)
+        }
+    };
+    let font = egui::FontId::proportional(13.0);
+    let first = painter.layout_no_wrap(line, font.clone(), egui::Color32::WHITE);
+    let second = note.map(|n| painter.layout_no_wrap(n, font, warn));
+    let at = mouse + Vec2::new(18.0, 18.0);
+    let height = first.size().y + second.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+    let width = first.size().x.max(second.as_ref().map_or(0.0, |g| g.size().x));
+    let back = egui::Rect::from_min_size(at, Vec2::new(width, height)).expand(5.0);
+    painter.rect_filled(back, 4.0, egui::Color32::from_black_alpha(190));
+    if second.is_some() {
+        painter.rect_stroke(back, 4.0, Stroke::new(1.0, warn), egui::StrokeKind::Inside);
+    }
+    let below = at + Vec2::new(0.0, first.size().y + 2.0);
+    painter.galley(at, first, egui::Color32::WHITE);
+    if let Some(g) = second {
+        painter.galley(below, g, warn);
     }
 }
 

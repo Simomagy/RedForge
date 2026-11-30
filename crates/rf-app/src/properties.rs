@@ -294,6 +294,7 @@ impl Properties {
         });
 
         self.room_ui(ui, editor, id);
+        self.interior_flags_ui(ui, editor, id);
         self.placement_ui(ui, editor, id);
         let Some(def) = editor.entity_def(id).cloned() else { return };
         ui.add_space(4.0);
@@ -347,6 +348,34 @@ impl Properties {
             let same = |s: &&EntityId| s.node == id.node && s.entity == id.entity && s.interior_entity != u32::MAX;
             let ids: Vec<EntityId> = editor.selection().iter().filter(same).copied().collect();
             editor.set_room(&ids, room);
+        }
+    }
+
+    /// For an interior of the project's (the selection is in it, or places
+    /// it): how many of its objects lack the flags the game's interior
+    /// objects have, and a button that gives them all.
+    fn interior_flags_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, id: EntityId) {
+        let Some((missing, total)) = editor.interior_flags(id) else { return };
+        if missing == 0 {
+            return;
+        }
+        let warn = ui.visuals().warn_fg_color;
+        let glyph = crate::theme::icon::WARNING;
+        let text = if missing == total {
+            format!("{glyph}  None of this interior's {total} objects has the interior flags")
+        } else {
+            format!("{glyph}  {missing} of this interior's {total} objects lack the interior flags")
+        };
+        ui.label(RichText::new(text).color(warn)).on_hover_text(
+            "Flags 0x180000, which nearly all of the game's interior objects have. RedForge gives them to \
+             what's placed, pasted or moved into an interior; the objects placed before need them added.",
+        );
+        let button = ui
+            .button(format!("Add the flags to {}", if missing == 1 { "it".into() } else { format!("all {missing}") }));
+        if button.on_hover_text("One undo step; their other flags stay as they are").clicked()
+            && let Err(e) = editor.add_interior_flags(id)
+        {
+            self.error = Some(e);
         }
     }
 

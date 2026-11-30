@@ -290,8 +290,28 @@ pub fn slider(
 
 /// A group of toolbar controls, on a pill of its own.
 pub fn group<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    group_lit(ui, false, add)
+}
+
+/// A [`group`] on a toolbar that wraps: on the next row when it wouldn't fit
+/// in what's left of this one (as wide as it was last frame; egui can't wrap
+/// a frame it hasn't laid out). Outlined in the accent while `lit`: what the
+/// tool in use depends on.
+pub fn bar_group<R>(ui: &mut egui::Ui, key: &str, lit: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.id().with(("bar-group", key));
+    if ui.data(|d| d.get_temp::<f32>(id)).is_some_and(|w| w > ui.available_size_before_wrap().x) {
+        ui.end_row();
+    }
+    let r = ui.scope(|ui| group_lit(ui, lit, add));
+    ui.data_mut(|d| d.insert_temp(id, r.response.rect.width()));
+    r.inner
+}
+
+fn group_lit<R>(ui: &mut egui::Ui, lit: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let stroke = if lit { egui::Stroke::new(1.0, ACCENT) } else { egui::Stroke::NONE };
     egui::Frame::new()
         .fill(CARD)
+        .stroke(stroke)
         .corner_radius(CornerRadius::same(RADIUS + 2))
         .inner_margin(Margin::symmetric(4, 3))
         .show(ui, |ui| {

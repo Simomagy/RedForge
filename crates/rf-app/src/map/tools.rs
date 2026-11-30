@@ -408,7 +408,11 @@ impl Tools {
     }
 
     pub fn paste(&mut self, editor: &mut Editor) {
-        let into = if editor.place_interior.is_some() { " into the interior" } else { "" };
+        let into = match editor.place_destination() {
+            Some((name, true)) => format!(" into the interior {name}"),
+            Some((name, false)) => format!(" into {name}.ymap"),
+            None => String::new(),
+        };
         match editor.paste() {
             Ok(()) => self.say(format!("Pasted {}{into}", count(editor.selection().len(), "object"))),
             Err(e) => self.fail(e),

@@ -140,12 +140,16 @@ Helpers can't be moved or edited yet.
 Find the object in **Objects** (beside Properties): the search matches names
 and the ytyps they're in, and the list narrows to props, drawable
 dictionaries, fragments or interiors. Click it, and its model follows the
-mouse on the map; a click places it in the ymap chosen under "Place in"
-(Q and E turn it, a right click stops). Place in also lists the interiors
-placed in your ymaps: what's placed or pasted (Ctrl+V) there goes in the
-interior, in the room it lands in. For objects already placed, **Move into
-interior** in Hierarchy's right click menu takes them out of their ymap and
-into an interior around, where they are.
+mouse on the map; a click places it in the ymap chosen under **Place in**,
+on the map's toolbar (Q and E turn it, a right click stops). Place in also
+lists the interiors placed in your ymaps: what's placed or pasted (Ctrl+V)
+there goes in the interior, in the room it lands in, with the flags the
+game's interior objects have. The note by the mouse says where a click puts
+the object, and warns when that's a ymap but the point is inside one of your
+interiors. For objects already placed, **Move into interior** in
+Hierarchy's right click menu takes them out of their ymap and into an
+interior around, where they are; Properties offers to add the interior flags
+to the objects of your interiors that lack them.
 
 ## Projects and RedM resources
 

@@ -850,6 +850,15 @@ fn move_and_paste_into_an_interior() {
     assert_eq!(ed.move_into_interior(&[moved], holder), Ok(0));
     // An interior can't go in one.
     assert!(ed.move_into_interior(&[holder], holder).is_err());
+    // It came with the flags interior entities have.
+    assert!(!rf_editor::interior::lacks_usual_flags(ed.entity_def(moved).unwrap()));
+    // The game's interiors aren't checked for them, but can be given them.
+    assert_eq!(ed.interior_flags(moved), None);
+    let given = ed.add_interior_flags(holder).unwrap();
+    assert_eq!(rf_editor::interior::lighting(ed.interior_archetype(holder).unwrap()).unflagged, 0);
+    if given > 0 {
+        ed.undo();
+    }
     ed.undo();
     assert_eq!(count(&ed), entities);
     assert!(ed.edited_types().is_empty());
@@ -864,6 +873,7 @@ fn move_and_paste_into_an_interior() {
     assert_ne!(pasted.interior_entity, u32::MAX);
     assert!((ed.placement(pasted).unwrap().position - before).length() < 1e-2);
     assert_eq!(count(&ed), entities, "the copy isn't in the ymap");
+    assert!(!rf_editor::interior::lacks_usual_flags(ed.entity_def(pasted).unwrap()));
     ed.undo();
     assert!(ed.edited_types().is_empty());
 }

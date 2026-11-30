@@ -108,7 +108,9 @@ impl Tab {
 /// the world map with that search, and chooses the first object shown.
 /// `REDFORGE_TEST_QUIT=1` closes the window a second and a half before, to
 /// see the question about unsaved changes; `REDFORGE_TEST_KEY=<key>` (`F1`,
-/// `ctrl+d`...) presses a key a second before.
+/// `ctrl+d`...) presses a key a second before; `REDFORGE_TEST_HOVER=x,y`
+/// keeps the mouse at that point of the window (fractions of its size) for
+/// the last two seconds.
 struct AutoShot {
     open: String,
     out: PathBuf,
@@ -1512,7 +1514,16 @@ impl eframe::App for RedForgeApp {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // REDFORGE_TEST_HOVER: the mouse over a point of the window.
+        if let Some(a) = &self.auto
+            && a.opened.is_some_and(|t| t.elapsed().as_secs_f32() > a.delay - 2.0)
+            && let Ok(at) = std::env::var("REDFORGE_TEST_HOVER")
+            && let [x, y] = at.split(',').filter_map(|n| n.trim().parse::<f32>().ok()).collect::<Vec<_>>()[..]
+        {
+            let r = ctx.content_rect();
+            raw.events.push(egui::Event::PointerMoved(r.min + egui::vec2(r.width() * x, r.height() * y)));
+        }
         // The game folder's screenshot: no clicks from the real mouse.
         if self.auto.as_ref().is_some_and(|a| a.open == "folder") {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerButton { .. }));
