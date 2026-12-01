@@ -1191,6 +1191,16 @@ impl ProjectPane {
                 return;
             }
         };
+        // Trees, bushes and rocks deleted or placed: their prebaked collision.
+        let props = match editor.batch_collision() {
+            Ok(c) => c,
+            Err(e) => {
+                self.fail(format!("The collision of trees and rocks: {e}"));
+                return;
+            }
+        };
+        let mut generated = tiles.clone();
+        generated.extend(props.files.iter().cloned());
         let before: Vec<String> = editor
             .project
             .as_ref()
@@ -1212,7 +1222,7 @@ impl ProjectPane {
             p.export.insert("folder".into(), form.folder.clone());
             p.export.extend(info.clone());
         }
-        let done = match redm::export(&resource, &files, &info, &before, zone, editor.hashes(), &tiles) {
+        let done = match redm::export(&resource, &files, &info, &before, zone, editor.hashes(), &generated) {
             Ok(done) => done,
             Err(e) => {
                 let _ = editor.save_project_file();
@@ -1250,6 +1260,25 @@ impl ProjectPane {
             0 => removed,
             1 => format!("{removed}; drew a reflection probe for its interior"),
             n => format!("{removed}; drew reflection probes for {n} interiors"),
+        };
+        let cut_files = props.files.iter().filter(|(n, _)| n.contains("static_instance")).count();
+        let removed = match cut_files {
+            0 => removed,
+            n => format!(
+                "{removed}; took the deleted trees' and rocks' collision out of {n} of the game's collision file{}",
+                if n == 1 { "" } else { "s" }
+            ),
+        };
+        let removed = match (props.baked, props.left) {
+            (0, 0) => removed,
+            (b, 0) => format!("{removed}; baked the collision of {b} placed trees and rocks"),
+            (b, l) => format!(
+                "{removed}; baked the collision of {b} placed trees and rocks ({l} bushes and small props left to the game)"
+            ),
+        };
+        let removed = match props.without.is_empty() {
+            true => removed,
+            false => format!("{removed}; no collision found for {}", props.without.join(", ")),
         };
         let removed = match done.notes.is_empty() {
             true => removed,

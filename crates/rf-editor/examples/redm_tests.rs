@@ -7,7 +7,11 @@
 //!   do), as a RedM resource with `/veg` commands;
 //! - `amv <resource folder>` (issue #29): three of the game's ambient mask
 //!   volume zones with their items switched off or deleted, as a RedM
-//!   resource with `/amv` commands.
+//!   resource with `/amv` commands;
+//! - `cut`, `rate`, `batches` (issue #42): the felled trees cut out of the
+//!   cell's prebaked collision, how much of each prop archetype's collision
+//!   the game prebakes, and the prop batches' fields. `veg` cuts and bakes
+//!   the collision as the export does.
 //!
 //! `cargo run --release -p rf-editor --example redm_tests -- survey`
 
@@ -654,6 +658,9 @@ fn veg(g: &Game, out: &Path) {
         std::fs::remove_file(e.unwrap().path()).unwrap();
     }
     let mut maps = cell_maps(g, VALENTINE);
+    // As the game has them, for the collision (#42).
+    let originals: Vec<Vec<rf_editor::prebake::Instance>> =
+        maps.iter().map(|m| rf_editor::prebake::instances(m.root())).collect();
     let area = (Vec3::new(-470.0, 550.0, -100.0), Vec3::new(-180.0, 920.0, 600.0));
     let ground = Ground::load(g, area);
     let bounds = |batch: &DataBag| g.data.archetypes.get(&batch.hash(ARCHETYPE_NAME)).map(batches::Bounds::of);
@@ -717,9 +724,8 @@ fn veg(g: &Game, out: &Path) {
         heading: 0.0,
         hold: false,
         check: format!(
-            "{} big trees were deleted where the white posts are. Gone up close? Walk, ride and shoot through each \
-             post: an invisible wall there means their prebaked collision stayed. Ride 300 m away and look back: \
-             does a far version of them show?",
+            "{} big trees were deleted where the white posts are, and their prebaked collision cut out of the \
+             game's (#42). Walk, ride and shoot through each post: no invisible wall any more?",
             felled.len()
         ),
     });
@@ -781,6 +787,17 @@ fn veg(g: &Game, out: &Path) {
     for b in batch_list_mut(&mut nobake, false).unwrap().iter_mut().flatten() {
         b.set_bool("PreBakeCollision", false);
     }
+    // A bush and a scree rock, which the game doesn't prebake (#42): placed
+    // with no collision baked, to see whether they get any of their own.
+    for (name, x, y, colour, what) in [
+        ("rdr_bush_ficus_aa_sim", -316.0, 786.5, [160, 0, 255], "purple, a bush (no collision baked)"),
+        ("hea_rock_scree_01", -316.0, 793.5, [150, 90, 30], "brown, a scree rock (no collision baked)"),
+    ] {
+        let a = joaat(name);
+        let p = tree_at(&ground, Vec2::new(x, y), &mut rng);
+        batches::add(&mut own, a, g.data.archetypes[&a].lod_dist, &p, &bounds).unwrap();
+        posts.push((p.position, colour, what));
+    }
 
     let street = on_ground(&ground, Vec2::new(-352.0, STREET_Y - 2.0)).0;
     spots.push(Spot {
@@ -791,8 +808,8 @@ fn veg(g: &Game, out: &Path) {
         check: format!(
             "walk east along the street. Green post: {} {GRASS} added to the game's {}. Cyan: {} in a new ymap \
              (rf_vegtest). Orange: two {TREE} added to the game's {} batch. Magenta: two in rf_vegtest. Red: two in \
-             rf_vegtest_nobake, without PreBakeCollision. For each: does it show? Do the trees have collision \
-             (walk, ride, shoot)?",
+             rf_vegtest_nobake. Every oak's collision is baked now (#42): do they all block you (walk, ride, shoot)? \
+             Purple: a bush, brown: a scree rock, placed with no collision baked: do they have any of their own?",
             points.len(),
             maps[grass_map].name,
             points_own.len(),
@@ -809,6 +826,29 @@ fn veg(g: &Game, out: &Path) {
                 posts) show from here? /veg street to come down."
             .into(),
     });
+
+    // The collision (#42): the felled trees cut out of the game's, the placed
+    // ones baked, as the export makes them.
+    let mut edits = Vec::new();
+    for (m, before) in maps.iter().zip(&originals) {
+        let (deleted, added) = rf_editor::prebake::diff(before, &rf_editor::prebake::instances(m.root()));
+        edits.push(rf_editor::prebake::MapEdits { map: m.name.clone(), deleted, added });
+    }
+    for (name, root) in [("rf_vegtest", &own), ("rf_vegtest_nobake", &nobake)] {
+        let added = rf_editor::prebake::instances(root);
+        edits.push(rf_editor::prebake::MapEdits { map: name.into(), deleted: Vec::new(), added });
+    }
+    let collision = rf_editor::prebake::collision(&g.fs, &g.strings, &g.data, &edits).unwrap();
+    for (name, bytes) in &collision.files {
+        std::fs::write(stream.join(name), bytes).unwrap();
+    }
+    println!(
+        "collision: {:?}, {} polygons cut, {} baked, {} left",
+        collision.files.iter().map(|f| &f.0).collect::<Vec<_>>(),
+        collision.cut,
+        collision.baked,
+        collision.left
+    );
 
     let mut written = Vec::new();
     for (m, t) in maps.into_iter().zip(touched) {
@@ -834,6 +874,9 @@ fn veg(g: &Game, out: &Path) {
     }
     for e in std::fs::read_dir(&stream).unwrap() {
         let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "ymap") {
+            continue;
+        }
         let meta = Meta::read(&std::fs::read(&path).unwrap()).unwrap();
         let root = meta.root.as_ref().unwrap();
         let list = instances(root);
@@ -1000,6 +1043,9 @@ fn main() {
         (Some("survey"), _) => survey(&g),
         (Some("veg"), Some(dir)) => veg(&g, Path::new(dir)),
         (Some("amv"), Some(dir)) => amv(&g, Path::new(dir)),
+        (Some("cut"), _) => cut_check(&g),
+        (Some("rate"), _) => match_rate(&g),
+        (Some("batches"), _) => batch_fields(&g),
         (Some("holders"), _) => {
             holders(&g, ERASE_AT, ERASE_RADIUS);
             holders(&g, FELL_AT, FELL_RADIUS);
@@ -1047,4 +1093,180 @@ fn holders(g: &Game, p: Vec2, radius: f32) {
     }
     found.sort();
     println!("{} ymaps with instances within {radius} m of {p}:\n{}", found.len(), found.join("\n"));
+}
+
+/// Issue #42: the felled trees' pieces cut out of the cell's prebaked
+/// collision, counted.
+fn cut_check(g: &Game) {
+    use rf_editor::navgen::collision::model_bounds;
+    use rf_editor::prebake;
+    use rf_formats::formats::ybn;
+    let maps = cell_maps(g, VALENTINE);
+    let mut cache = HashMap::new();
+    let mut all = Vec::new();
+    for m in &maps {
+        for (b, batch) in batch_list(m.root(), false).into_iter().flatten().enumerate() {
+            let Some(batch) = batch else { continue };
+            for item in instance_list(batch).into_iter().flatten().flatten() {
+                let t = glam::Mat4::from_cols_array(&instance_transform(batch, false, item));
+                let at = t.w_axis.truncate();
+                let a = batch.hash(ARCHETYPE_NAME);
+                if is_big_tree(g, a) && (at.truncate() - FELL_AT).length() < FELL_RADIUS {
+                    let bounds = model_bounds(&g.fs, &g.strings, &g.data, a, &mut cache).unwrap();
+                    let p = prebake::pieces(&bounds, t);
+                    println!("{} at {at:.1} (batch {b}): {} pieces", g.strings.name(a), p.len());
+                    all.extend(p);
+                }
+            }
+        }
+    }
+    // The pieces found nowhere, and the nearest static polygon of their kind.
+    let mut statics = Vec::new();
+    for (_, file) in g.data.stream_entries("ybn") {
+        let name = g.fs.path(file).rsplit('/').next().unwrap().to_owned();
+        if name.contains("l_09__static_instance") {
+            let b = ybn::read(&g.fs.extract_loose(file).unwrap()).unwrap();
+            statics.extend(prebake::pieces(&b, glam::Mat4::IDENTITY));
+        }
+    }
+    for p in all.iter().filter(|p| !statics.iter().any(|s| s.shape.is(&p.shape))) {
+        let near = statics
+            .iter()
+            .filter(|s| std::mem::discriminant(&s.shape) == std::mem::discriminant(&p.shape))
+            .map(|s| {
+                (s, s.shape.points().iter().zip(p.shape.points()).map(|(a, b)| a.distance(*b)).fold(0f32, f32::max))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        println!(
+            "  unmatched {:?} flags {:#x} r {:.3}; nearest off by {:.3} m, r {:.3}, {:?}",
+            p.shape.points(),
+            p.flags.type_flags,
+            p.shape.radius(),
+            near.map_or(-1.0, |n| n.1),
+            near.map_or(-1.0, |n| n.0.shape.radius()),
+            near.map(|n| n.0.shape.points().to_vec())
+        );
+    }
+    let mut cut = 0;
+    for (_, file) in g.data.stream_entries("ybn") {
+        let name = g.fs.path(file).rsplit('/').next().unwrap().to_owned();
+        if !name.contains("l_09__static_instance") {
+            continue;
+        }
+        let mut b = ybn::read(&g.fs.extract_loose(file).unwrap()).unwrap();
+        let n = prebake::cut(&mut b, &all);
+        if n > 0 {
+            let back = ybn::read(&ybn::write(&b).unwrap()).unwrap();
+            let left = prebake::pieces(&back, glam::Mat4::IDENTITY).len();
+            println!("{name}: {n} polygons cut, {left} left, written and read back");
+            cut += n;
+        }
+    }
+    println!("{} pieces, {cut} cut", all.len());
+}
+
+/// Issue #42: how many of each prop archetype's pieces the cell's prebaked
+/// collision has, for every prop instance in the cell.
+fn match_rate(g: &Game) {
+    use rf_editor::navgen::collision::model_bounds;
+    use rf_editor::prebake::{self, Piece};
+    use rf_formats::formats::ybn;
+    let cell = |p: Vec3| (p / 2.0).floor().as_ivec3().to_array();
+    let mut statics: HashMap<[i32; 3], Vec<Piece>> = HashMap::new();
+    let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+    for (_, file) in g.data.stream_entries("ybn") {
+        let name = g.fs.path(file).rsplit('/').next().unwrap().to_owned();
+        if name.contains("l_09__static_instance") {
+            let b = ybn::read(&g.fs.extract_loose(file).unwrap()).unwrap();
+            (lo, hi) = (lo.min(Vec2::new(b.box_min[0], b.box_min[1])), hi.max(Vec2::new(b.box_max[0], b.box_max[1])));
+            for p in prebake::pieces(&b, glam::Mat4::IDENTITY) {
+                statics.entry(cell(p.shape.points()[0])).or_default().push(p);
+            }
+        }
+    }
+    let mut cache = HashMap::new();
+    let mut rates: HashMap<u32, (usize, usize, usize, usize)> = HashMap::new();
+    let mut by_batch: std::collections::BTreeMap<String, (usize, usize, usize)> = Default::default();
+    for m in cell_maps(g, VALENTINE).iter().filter(|m| m.name.contains("__trees_")) {
+        for batch in batch_list(m.root(), false).into_iter().flatten().flatten() {
+            let a = batch.hash(ARCHETYPE_NAME);
+            let Some(bounds) = model_bounds(&g.fs, &g.strings, &g.data, a, &mut cache) else {
+                rates.entry(a).or_default().3 += 1;
+                continue;
+            };
+            for item in instance_list(batch).into_iter().flatten().flatten() {
+                let t = glam::Mat4::from_cols_array(&instance_transform(batch, false, item));
+                let at = t.w_axis.truncate();
+                // Only the cell's own (its collision files cover it).
+                if at.x < lo.x + 5.0 || at.y < lo.y + 5.0 || at.x > hi.x - 5.0 || at.y > hi.y - 5.0 {
+                    continue;
+                }
+                let r = rates.entry(a).or_default();
+                r.2 += 1;
+                let (mut n, mut f) = (0, 0);
+                for p in prebake::pieces(&bounds, t) {
+                    n += 1;
+                    let found =
+                        statics.get(&cell(p.shape.points()[0])).is_some_and(|l| l.iter().any(|s| s.shape.is(&p.shape)));
+                    f += found as usize;
+                }
+                r.0 += n;
+                r.1 += f;
+                if std::env::var("RATE_OF").is_ok_and(|w| w == g.strings.name(a)) {
+                    println!(
+                        "  instance at {at:.1} scale {:.2}/{:.2}: {f} of {n}",
+                        t.x_axis.length(),
+                        t.z_axis.length()
+                    );
+                }
+                if std::env::var("RATE_BY_BATCH").is_ok() {
+                    let key = format!("{} flags {:#x} in {}", g.strings.name(a), batch.u32("flags"), m.name);
+                    let e = by_batch.entry(key).or_insert((0usize, 0usize, 0usize));
+                    e.0 += 1;
+                    e.1 += (f == n) as usize;
+                    e.2 += (f == 0) as usize;
+                }
+            }
+        }
+    }
+    let mut rates: Vec<_> = rates.into_iter().collect();
+    rates.sort_by_key(|(_, r)| std::cmp::Reverse(r.0));
+    let (mut all, mut found) = (0, 0);
+    for (a, (n, f, inst, none)) in &rates {
+        all += n;
+        found += f;
+        if *n > 0 || *none > 0 {
+            println!(
+                "{}: {inst} instances, {f} of {n} pieces found, {none} batches without collision",
+                g.strings.name(*a)
+            );
+        }
+    }
+    println!("{} archetypes: {found} of {all} pieces found", rates.len());
+    for (k, (n, full, none)) in &by_batch {
+        println!("batch {k}: {n} instances, {full} prebaked, {none} not");
+    }
+}
+
+/// The prop batches' fields by archetype, for telling the prebaked ones.
+fn batch_fields(g: &Game) {
+    let mut seen: std::collections::BTreeMap<String, String> = Default::default();
+    for m in cell_maps(g, VALENTINE).iter().filter(|m| m.name.contains("__trees_")) {
+        for batch in batch_list(m.root(), false).into_iter().flatten().flatten() {
+            let name = g.strings.name(batch.hash(ARCHETYPE_NAME));
+            let arch = g.data.archetypes.get(&batch.hash(ARCHETYPE_NAME));
+            let line = format!(
+                "prebake {} promotion {} flags {:#x} lodDist {} | archetype flags {:#x}",
+                batch.bool("PreBakeCollision"),
+                batch.bool("EnableEntityPromotion"),
+                batch.u32("flags"),
+                batch.f32("lodDist"),
+                arch.map_or(0, |a| a.flags)
+            );
+            seen.entry(name).or_insert(line);
+        }
+    }
+    for (n, l) in seen {
+        println!("{n}: {l}");
+    }
 }

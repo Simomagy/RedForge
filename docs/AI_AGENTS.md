@@ -252,6 +252,19 @@ verified:
   then 184 for a second resource on the same server: zone 212 didn't load.
   `amv-bake` also reports rooms without a time cycle or probe, and entities
   without flags 0x180000.
+- **Trees and rocks' collision**: the game's trees, big rocks and logs are
+  prop batch instances (`<cell>__trees_<n>.ymap`, in
+  `terrain/instance_placement`) with no collision of their own: their
+  archetype's collision is baked, placed, into the cell's
+  `<cell>__static_instance_<n>.ybn` (and the detailed mesh weapons hit,
+  `CF_MAP_TYPE_WEAPON` alone, into `hi@<cell>__static_instance_<n>.ybn`).
+  A deleted one leaves an invisible wall, a placed one has none, whatever
+  `PreBakeCollision` says (tested in RedM). The app's export fixes both
+  (`rf-editor/src/prebake.rs`): it cuts the deleted ones' polygons out of
+  copies of those files and bakes the placed ones into
+  `<ymap>_props_col.ybn` and `hi@<ymap>_props_col.ybn`. Archetypes with flag
+  `0x20000` (bushes, saplings) are never baked by the game, those with
+  `0xC00000` (scree rocks) only sometimes: placed, they're left alone.
 - **A game building's dark patch**: a removed or moved game building leaves
   its ambient mask volumes behind, which darken what's there now. Edit the
   game's zone of them (the app's Ambient Mask Volume mode, or the zone's

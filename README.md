@@ -42,6 +42,9 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Projects**: `.rfproj` files (compatible with RedForge 1.x) hold your
   ymaps, ytyps, models and textures (drop them, or their Sollumz XML, on the
   window), are autosaved, and export as a ready-to-stream RedM resource.
+- **Trees, bushes and rocks** (the game's instanced props) placed, moved and
+  deleted like any object; exported, their collision follows them (the
+  game's baked collision of a deleted one is cut out, a placed one's baked).
 - **Ambient mask volumes**: switch off the game's where a building was
   removed or moved (the dark patch it leaves), or edit, move, duplicate and
   delete them; edited zones are saved and exported with their textures.

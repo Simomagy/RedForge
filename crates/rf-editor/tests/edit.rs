@@ -957,3 +957,71 @@ fn amv_zone_edit_save_and_reopen() {
     assert!(ed.amv_item(first).unwrap().bool("enabled"));
     assert!(ed.has_unsaved());
 }
+
+/// The five birches of the in-game test (#41) deleted from Valentine's
+/// trees and an oak placed in a new ymap: the export's collision cuts the
+/// birches out of the cell's prebaked collision, every piece of them, and
+/// bakes the oak's.
+#[test]
+fn prop_collision_cut_and_baked() {
+    use rf_editor::prebake;
+    use rf_formats::formats::ybn;
+    let Some(mut ed) = editor() else { return };
+    let trees = rf_formats::hash::joaat("l_09__trees_3");
+    assert!(ed.open_map(trees), "Valentine's trees");
+    let root = ed.map(trees).unwrap().root.clone();
+    let tall = |a: u32| ed.data().archetypes.get(&a).is_some_and(|x| x.bb_max[2] - x.bb_min[2] > 12.0);
+    let felled: Vec<rf_editor::EntityId> = rf_world::batch::batch_list(&root, false)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .flat_map(|(b, batch)| {
+            let batch = batch.as_ref()?;
+            let a = batch.hash("archetypeName");
+            let list = rf_world::batch::instance_list(batch)?;
+            Some(
+                list.iter()
+                    .enumerate()
+                    .filter_map(|(i, item)| {
+                        let m = rf_world::batch::instance_transform(batch, false, item.as_ref()?);
+                        let at = glam::Vec2::new(m[12], m[13]);
+                        (at.distance(glam::Vec2::new(-253.0, 867.0)) < 9.0).then_some((a, b, i))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .filter(|(a, _, _)| tall(*a))
+        .map(|(_, b, i)| rf_editor::EntityId::instance(trees, false, b as u32, i as u32))
+        .collect();
+    assert_eq!(felled.len(), 5);
+    ed.select(felled);
+    ed.delete_selected().unwrap();
+
+    ed.new_map("rf_test_props").unwrap();
+    let oak = rf_formats::hash::joaat("p_tree_engoak_01");
+    let at = Placement { position: Vec3::new(-300.0, 790.0, 116.8), ..Default::default() };
+    ed.place(oak, at).unwrap();
+
+    let c = ed.batch_collision().unwrap();
+    let names: Vec<&str> = c.files.iter().map(|(n, _)| n.as_str()).collect();
+    eprintln!("{names:?}: {} cut, {} baked, {} left", c.cut, c.baked, c.left);
+    assert!(names.contains(&"l_09__static_instance_12.ybn") && names.contains(&"hi@l_09__static_instance_7.ybn"));
+    assert_eq!(c.cut, 1122);
+    assert_eq!((c.baked, c.left), (1, 0));
+    let baked = |n: &str| {
+        let bytes = &c.files.iter().find(|(f, _)| f == n).unwrap().1;
+        prebake::pieces(&ybn::read(bytes).unwrap(), glam::Mat4::IDENTITY)
+    };
+    let (low, high) = (baked("rf_test_props_props_col.ybn"), baked("hi@rf_test_props_props_col.ybn"));
+    assert!(!low.is_empty() && !high.is_empty());
+    assert!(high.iter().all(|p| p.flags.type_flags == prebake::WEAPON));
+    // Around where it was placed.
+    assert!(low.iter().all(|p| p.shape.points()[0].truncate().distance(glam::Vec2::new(-300.0, 790.0)) < 20.0));
+    // Undone, nothing's needed.
+    ed.undo();
+    ed.undo();
+    ed.undo();
+    let none = ed.batch_collision().unwrap();
+    assert!(none.files.is_empty(), "{:?}", none.files.iter().map(|f| &f.0).collect::<Vec<_>>());
+}

@@ -23,6 +23,16 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
   RedM, which numbers the zones as the game's update_4 does). Switched off
   volumes are drawn darker.
 
+- **Trees and rocks keep their collision right** when they're deleted, moved
+  or placed. The game bakes a tree's or a rock's collision into its map
+  cell's static collision, so a deleted one left an invisible wall behind and
+  a placed one had none (tested in RedM). Exporting, RedForge now cuts the
+  deleted ones' collision out of the game's files it was baked into (they go
+  in the resource under their own names) and bakes the placed ones' into
+  `<ymap>_props_col.ybn`, with the detail weapons hit in `hi@<ymap>_props_col.ybn`.
+  Bushes, saplings and small rocks, which the game doesn't bake, are left as
+  they are. The export says what it cut and baked.
+
 ### Changed
 - An edited game zone (0 to 182) in a project no longer stops the export
   from baking ambient mask volumes for the project's own interiors: only a

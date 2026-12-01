@@ -348,6 +348,32 @@ Editor web app (`rf_editor::pausemap`, the app's `pausemap`). Verified:
   for the project's interiors unless it has a zone numbered after the
   game's.
 
+## Prop batches' collision (2.10)
+
+- **Where** (verified on Valentine's cell, l_09, #41 and #42): a prop batch
+  instance has no collision of its own in game (placed oaks had none, with
+  `PreBakeCollision` true or false, in the game's ymap or a new one). The
+  game's tools bake each instance's archetype collision into the cell's
+  static collision: `<cell>__static_instance_<n>.ybn` (21 files in l_09,
+  split by area, not by ymap) for movers, horses, vehicles, cover and
+  foliage, and `hi@<cell>__static_instance_<n>.ybn` (9 in l_09) for what has
+  `CF_MAP_TYPE_WEAPON` alone: the detailed trunk meshes.
+- **How**: composites of BVH geometries in world space, one child per kind of
+  collision (type and include flags), each polygon exactly the archetype's
+  placed by the instance (to a millimetre): its geometries' polygons, and its
+  lone capsules (along Y, radius its margin, ends inside its box by the
+  margin: `half_height` is sometimes shorter) and spheres as polygons.
+- **Which**: archetypes without flags `0x20000` and `0xC00000` (big trees,
+  rocks, logs, stumps) are baked, 99.9% of their pieces found; with `0x20000`
+  (bushes, saplings, small trees) never; with `0xC00000` (scree rocks) only
+  some instances, the scaled-up ones mostly.
+- **Editing** (`rf-editor/src/prebake.rs`): an exported project's prop
+  instances are diffed against the game's ymaps; the deleted ones' pieces
+  are cut out of copies of the static files their boxes touch (every piece
+  of Valentine's five birches: 1122 polygons from two files), and the placed
+  ones of always-baked archetypes are baked into `<ymap>_props_col.ybn` and
+  `hi@<ymap>_props_col.ybn`.
+
 ## Tests in RedM first
 
 Ymaps are known to stream in RedM; the other three aren't. Each is cheap to

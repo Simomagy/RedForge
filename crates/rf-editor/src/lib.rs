@@ -32,6 +32,7 @@ pub mod navmesh;
 pub mod occlusion;
 pub mod pausemap;
 pub mod placement;
+pub mod prebake;
 pub mod probe;
 pub mod project;
 pub mod redm;
