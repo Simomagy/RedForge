@@ -131,13 +131,13 @@ fn height_at(t: &Triangle, p: Vec2) -> Option<f32> {
 }
 
 /// A small random sequence (xorshift), in 0..1.
-struct Random(u64);
+pub(crate) struct Random(u64);
 
 impl Random {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(seed | 1)
     }
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -179,32 +179,46 @@ impl Editor {
         Some(Ground { position: p.extend(z), normal: tri.normal(), terrain })
     }
 
-    /// The grass batches' archetypes: what the brush can paint (the
-    /// archetypes of type `MAP_ENTITY_TYPE_GRASS_BATCH`, read once), by name.
+    /// The grass batches' archetypes: what the grass brush can paint (the
+    /// archetypes of type `MAP_ENTITY_TYPE_GRASS_BATCH`), by name.
     pub fn grass_archetypes(&self) -> &[(u32, String)] {
-        self.grass_types.get_or_init(|| {
+        &self.batch_archetypes()[0]
+    }
+
+    /// The prop batches' archetypes: the trees, bushes and rocks the brush
+    /// can paint (`MAP_ENTITY_TYPE_PROP_BATCH`), by name.
+    pub fn prop_archetypes(&self) -> &[(u32, String)] {
+        &self.batch_archetypes()[1]
+    }
+
+    /// The archetypes of grass batches and of prop batches, read once from
+    /// the game's `rdr_*` ytyps (where they all are; the rest aren't read).
+    fn batch_archetypes(&self) -> &[Vec<(u32, String)>; 2] {
+        self.batch_types.get_or_init(|| {
             let schema = rf_formats::formats::meta::rsc_schema();
             let mut ytyps: Vec<rf_formats::rpf8::FileRef> = self.data.archetypes.values().map(|a| a.ytyp).collect();
             ytyps.sort_unstable_by_key(|f| (f.archive, f.entry));
             ytyps.dedup();
-            let mut out = Vec::new();
+            let mut out: [Vec<(u32, String)>; 2] = Default::default();
             for f in ytyps {
-                // Grass is in the game's rdr_* ytyps; the rest aren't read.
-                let name = self.fs.name(f).to_lowercase();
-                if !name.starts_with("rdr_") {
+                if !self.fs.name(f).to_lowercase().starts_with("rdr_") {
                     continue;
                 }
                 let Some(doc) = rf_game::load_doc(&self.fs, &self.hashes, f) else { continue };
                 for a in doc.bag.bags(0x018A_3B1B).into_iter().flatten().flatten() {
-                    let kind = a.enum_string(0x07D1_64A8u32, Some(schema), &self.hashes);
-                    if kind.as_deref() == Some("MAP_ENTITY_TYPE_GRASS_BATCH") {
-                        let h = a.hash("name");
-                        out.push((h, self.hashes.name(h)));
-                    }
+                    let k = match a.enum_string(0x07D1_64A8u32, Some(schema), &self.hashes).as_deref() {
+                        Some("MAP_ENTITY_TYPE_GRASS_BATCH") => 0,
+                        Some("MAP_ENTITY_TYPE_PROP_BATCH") => 1,
+                        _ => continue,
+                    };
+                    let h = a.hash("name");
+                    out[k].push((h, self.hashes.name(h)));
                 }
             }
-            out.sort_by(|a, b| a.1.cmp(&b.1));
-            out.dedup_by_key(|a| a.0);
+            for list in &mut out {
+                list.sort_by(|a, b| a.1.cmp(&b.1));
+                list.dedup_by_key(|a| a.0);
+            }
             out
         })
     }
@@ -233,7 +247,7 @@ impl Editor {
 
     /// Puts a ymap's data in place as part of the stroke going on: its data
     /// before the stroke is kept for the step it makes.
-    fn stroke_apply(&mut self, name: u32, root: DataBag) {
+    pub(crate) fn stroke_apply(&mut self, name: u32, root: DataBag) {
         let key = DocKey::Map(name);
         let before = self.doc_root(key);
         self.stroke.entry(key).or_insert(before);

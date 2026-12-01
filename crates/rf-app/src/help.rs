@@ -19,7 +19,7 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Go to", "A town, or coordinates (x, y, z or vector3)"),
             ("Right click (or click)", "Select; with Ctrl, add or remove"),
             ("Home, Alt+F", "Look at the selection"),
-            ("Esc", "Cancel a drag, clear the selection, leave Place or the grass brush"),
+            ("Esc", "Cancel a drag, clear the selection, leave Place or the brush"),
         ],
     ),
     (
@@ -31,8 +31,8 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Alt during a drag", "Ten times slower, for precision"),
             ("Q / E while placing", "Turn what's placed (Shift: faster)"),
             ("Right click while placing", "Stop placing"),
-            ("B", "Grass brush: drag to paint grass (Shift: erase it), its options in Properties"),
-            ("[ / ] with the grass brush", "Smaller, bigger brush"),
+            ("B", "Brush: drag to paint grass, or trees and plants (Shift: erase them), its options in Properties"),
+            ("[ / ] with the brush", "Smaller, bigger brush"),
         ],
     ),
     (

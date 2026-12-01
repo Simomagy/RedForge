@@ -1138,3 +1138,90 @@ fn grass_brush_erases_and_paints() {
     }
     eprintln!("painted {made}, then {again}, then {more}; in {:?}", started.elapsed());
 }
+
+/// The tree and plant brush near Valentine: erasing the birches of #41's
+/// test in a stroke (undone), painting oaks in a meadow into a new ymap, no
+/// two nearer than the spacing nor near what's there, upright, in the scale
+/// range, and no more on a second dab.
+#[test]
+fn prop_brush_erases_and_paints() {
+    use rf_editor::props::PropBrush;
+    let Some(mut ed) = editor() else { return };
+    let oak = rf_formats::hash::joaat("p_tree_engoak_01");
+    let props = ed.prop_archetypes().to_vec();
+    eprintln!("{} prop archetypes", props.len());
+    assert!(props.iter().any(|(h, _)| *h == oak));
+    assert!(!props.iter().any(|(h, _)| *h == rf_formats::hash::joaat("rdr_grass_med_aa")));
+    let in_view = |ed: &Editor, at: glam::Vec2, r: f32| -> Vec<(u32, glam::Mat4)> {
+        ed.world
+            .visible_batches()
+            .iter()
+            .filter(|v| !v.batch.grass)
+            .flat_map(|v| {
+                (0..v.batch.len()).map(|i| (v.batch.archetype, glam::Mat4::from_cols_array(&v.batch.transform(i))))
+            })
+            .filter(|(_, m)| m.w_axis.truncate().truncate().distance(at) < r)
+            .collect()
+    };
+
+    // Erasing all of it around the felled birches.
+    let fell = Vec3::new(-253.0, 867.0, 125.5);
+    settle(&mut ed, fell.to_array());
+    let before = in_view(&ed, fell.truncate(), 8.5).len();
+    assert!(before >= 5, "{before}");
+    let brush = PropBrush { radius: 9.0, strength: 1.0, falloff: 0.0, ..Default::default() };
+    let gone = ed.erase_props(fell, &brush, 3).unwrap();
+    ed.end_stroke("Erase trees and plants");
+    ed.world.update(fell.to_array(), 12.0);
+    assert_eq!(in_view(&ed, fell.truncate(), 8.5).len(), 0, "{gone} erased");
+    ed.undo();
+    ed.world.update(fell.to_array(), 12.0);
+    assert_eq!(in_view(&ed, fell.truncate(), 8.5).len(), before);
+
+    // Painting oaks in the meadow of #41's grass test, into a new ymap.
+    let meadow = Vec3::new(-414.0, 746.0, 113.4);
+    settle(&mut ed, meadow.to_array());
+    ed.new_map("rf_test_oaks").unwrap();
+    let brush = PropBrush {
+        radius: 15.0,
+        strength: 1.0,
+        falloff: 0.0,
+        spacing: 6.0,
+        types: vec![(oak, 1.0)],
+        scale: [0.9, 1.1],
+        ..Default::default()
+    };
+    let there = in_view(&ed, meadow.truncate(), 21.0);
+    let made = ed.paint_props(meadow, &brush, 11).unwrap();
+    ed.end_stroke("Paint trees and plants");
+    ed.world.update(meadow.to_array(), 12.0);
+    let now = in_view(&ed, meadow.truncate(), 21.0);
+    eprintln!("{made} oaks painted, {} props there before", there.len());
+    assert!(made >= 5, "{made}");
+    assert_eq!(now.len(), there.len() + made);
+    let new: Vec<glam::Mat4> =
+        now.iter().filter(|(a, m)| *a == oak && !there.iter().any(|(_, t)| t == m)).map(|(_, m)| *m).collect();
+    assert_eq!(new.len(), made);
+    for (k, m) in new.iter().enumerate() {
+        let p = m.w_axis.truncate();
+        assert!(p.truncate().distance(meadow.truncate()) <= 15.01);
+        let s = m.x_axis.truncate().length();
+        assert!((0.89..=1.11).contains(&s), "scale {s}");
+        assert!(m.z_axis.truncate().normalize().z > 0.999, "upright");
+        for (a, other) in now.iter() {
+            let o = other.w_axis.truncate();
+            if o != p {
+                assert!(
+                    o.truncate().distance(p.truncate()) >= 5.99,
+                    "oak {k} {} m from a {}",
+                    o.distance(p),
+                    ed.hashes().name(*a)
+                );
+            }
+        }
+    }
+    // Filled already: no room for more.
+    let again = ed.paint_props(meadow, &brush, 12).unwrap();
+    ed.end_stroke("Paint trees and plants");
+    assert!(again <= made / 4, "{again} more");
+}

@@ -25,6 +25,7 @@ pub mod anim;
 pub mod autosave;
 pub mod batches;
 pub mod grass;
+pub mod props;
 pub mod interior;
 pub mod lod;
 pub mod lodlights;
@@ -203,7 +204,8 @@ pub struct Editor {
     /// The static collision read for the brush, by square.
     ground: HashMap<(i32, i32), Arc<grass::GroundTile>>,
     materials: std::sync::OnceLock<rf_game::materials::Materials>,
-    grass_types: std::sync::OnceLock<Vec<(u32, String)>>,
+    /// The grass batches' and prop batches' archetypes, by name.
+    batch_types: std::sync::OnceLock<[Vec<(u32, String)>; 2]>,
     selection: Vec<EntityId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -256,7 +258,7 @@ impl Editor {
             stroke: HashMap::new(),
             ground: HashMap::new(),
             materials: std::sync::OnceLock::new(),
-            grass_types: std::sync::OnceLock::new(),
+            batch_types: std::sync::OnceLock::new(),
             selection: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),

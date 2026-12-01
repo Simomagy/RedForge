@@ -44,6 +44,14 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
   told otherwise. Size, strength, falloff and density are in Properties, [
   and ] change the size; the brush shows on the ground, and each stroke is
   one undo step.
+- The brush paints **trees, bushes, plants and rocks** too (Trees and plants,
+  in its options): any of the game's 971 prop batch types, each as often as
+  its weight says (the commonest tree around to start with), no two nearer
+  than the spacing nor near what's there, at a random size in a range and a
+  random turn, upright or leaning with the ground, into the ymap chosen in
+  Place in. Erasing takes them out of the ymaps around, all of them or only
+  the chosen types; the game's tree ymaps it touches join the project.
+  Exported, their collision follows them.
 
 ### Changed
 - An edited game zone (0 to 182) in a project no longer stops the export

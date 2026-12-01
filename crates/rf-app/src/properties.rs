@@ -101,9 +101,9 @@ impl Properties {
             let mut tools = tools;
             // The grass brush's options first while it's the tool.
             if let Some(t) = tools.as_deref_mut()
-                && t.tool == crate::map::tools::Tool::Grass
+                && t.tool == crate::map::tools::Tool::Brush
             {
-                crate::grass_brush::ui(ui, editor, t);
+                crate::brush::ui(ui, editor, t);
                 ui.separator();
             }
             match tools.as_deref_mut() {

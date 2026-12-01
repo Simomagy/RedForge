@@ -45,8 +45,8 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Trees, bushes and rocks** (the game's instanced props) placed, moved and
   deleted like any object; exported, their collision follows them (the
   game's baked collision of a deleted one is cut out, a placed one's baked).
-- **Grass brush**: paint grass on the ground, any of the game's types, or
-  erase the game's.
+- **Brush**: paint grass, trees, bushes and rocks on the ground, any of the
+  game's types, or erase the game's.
 - **Ambient mask volumes**: switch off the game's where a building was
   removed or moved (the dark patch it leaves), or edit, move, duplicate and
   delete them; edited zones are saved and exported with their textures.
@@ -112,7 +112,7 @@ editor** (the world map), the **Pause map** and the **Animation** editor
 | Drag, WASD, R / F, Shift, wheel | Look around, move, up / down, faster, speed |
 | Right click (or click) | Select; with Ctrl, add or remove |
 | Q, E, T, P | Move, rotate, scale, place; V back to selecting |
-| B | Grass brush: drag to paint grass, Shift to erase it; [ and ] change its size (its options are in Properties) |
+| B | Brush: drag to paint grass, or trees and plants, Shift to erase them; [ and ] change its size (its options are in Properties) |
 | `.` | Gizmo along the world's or the object's axes |
 | Shift at the start of a gizmo drag | Drag copies (Alt during a drag: ten times slower) |
 | Ctrl+Shift+D | Copy the selection as far again as the last drag (the next fence of a row) |
@@ -123,7 +123,7 @@ editor** (the world map), the **Pause map** and the **Animation** editor
 | Home | Look at the selection |
 | End | Drop the selection onto the ground, building or interior floor under it |
 | Ctrl+B | Edit the selection in Blender (also the map's **Blender** button) |
-| Esc | Cancel a drag; clear the selection; leave the Place tool or the grass brush |
+| Esc | Cancel a drag; clear the selection; leave the Place tool or the brush |
 | F1 | All the shortcuts |
 
 ## Selection modes

@@ -9,7 +9,7 @@ mod blender;
 mod browser;
 mod export;
 mod game;
-mod grass_brush;
+mod brush;
 mod help;
 mod hierarchy;
 mod instance;
