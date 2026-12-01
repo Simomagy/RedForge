@@ -742,19 +742,15 @@ pub fn lighting_notes(name: &str, l: &Lighting) -> Vec<String> {
     notes
 }
 
-/// Whether a file is a zone of ambient mask volumes (`amv_zone_<n>.ymt`).
-pub fn is_zone_file(path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    name.starts_with("amv_zone_") && name.ends_with(".ymt")
-}
-
 /// What a project's interiors need to be lit as the game's own are, for each
 /// interior its ytyps have and its ymaps place, from its models:
 ///
 /// - a reflection probe, for an interior with none in any room: its textures,
 ///   and its ytyp with the probe in a room;
 /// - a volume in zone `number`, unless the project has a zone of its own
-///   among its files (it has seen to it).
+///   among its files (it has seen to it): one numbered after the game's,
+///   since a game zone edited (0 to [`LAST_GAME_ZONE`]) is about the game's
+///   buildings.
 pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> ProjectBake {
     let of_kind =
         |ext: &'static str| files.iter().filter(move |f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)));
@@ -796,7 +792,7 @@ pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> Proje
     }
 
     let interiors = placed(&ytyps, &maps);
-    let own_zone = files.iter().any(|f| is_zone_file(f));
+    let own_zone = files.iter().filter_map(|f| crate::amvzone::zone_number(f)).any(|n| n > LAST_GAME_ZONE);
     let (mut items, mut textures) = (Vec::new(), Vec::new());
     for (index, interior) in interiors.iter().enumerate() {
         let name = hashes.name(interior.name());

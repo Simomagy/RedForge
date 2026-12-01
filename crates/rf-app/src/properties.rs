@@ -51,6 +51,8 @@ pub struct Properties {
     pending: Option<(EntityId, Placement)>,
     /// An occluder's placement being dragged.
     pending_occluder: Option<(OccluderId, Placement)>,
+    /// The selected ambient mask volumes' fields.
+    amv: crate::amv_props::AmvProps,
     /// A field being dragged.
     pending_field: Option<(u32, f64)>,
     archetype_text: String,
@@ -103,6 +105,9 @@ impl Properties {
                 }
                 Some(t) if !crate::navmesh_props::selected(t).is_empty() => {
                     crate::navmesh_props::ui(ui, editor, t, &mut self.error);
+                }
+                Some(t) if !t.selected_amv().is_empty() => {
+                    self.amv.ui(ui, editor, t, &mut self.error);
                 }
                 Some(t) if !t.selected_parts.is_empty() => {
                     parts_ui(ui, &t.selected_parts);

@@ -333,10 +333,20 @@ Editor web app (`rf_editor::pausemap`, the app's `pausemap`). Verified:
   blend and flag fields are safe; moving or resizing only with the building
   the volume was baked for; duplicating needs a new uuid and copies of the
   textures. New volumes can't be baked.
-- **RedM**: same-name replacement in `stream` is likely, but tied to the
-  game's build (the zones are renumbered by updates). **Not tested.**
-- **Use**: niche: mostly the dark ambient left where a game building was
-  removed or moved.
+- **RedM** (tested, #29): a streamed `amv_zone_<n>` replaces the game's whole
+  zone n; items switched off and items deleted both stop darkening. RedM
+  numbers the zones as update_4 does (Tumbleweed's zone 94, 89 in the base
+  game, changed when edited). Each zone went with its own ytd; whether one
+  works without it wasn't tried.
+- **Use**: mostly the dark ambient left where a game building was removed or
+  moved.
+- **In the app** (2.10, `rf-editor/src/amvzone.rs`): zones are documents
+  (`DocKey::AmvZone`), opened when an item is selected, read through XML to
+  bind them to the built-in schema. Saved as `.ymt` with the `.ytd` next to
+  it (the game's, or with the duplicates' textures copied in), both project
+  files. Only the heading of a moved item is kept. The export bakes volumes
+  for the project's interiors unless it has a zone numbered after the
+  game's.
 
 ## Tests in RedM first
 

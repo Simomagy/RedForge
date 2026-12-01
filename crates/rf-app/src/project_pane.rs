@@ -91,7 +91,7 @@ fn convert_xml(hashes: &HashIndex, file: &Path) -> Result<PathBuf, String> {
 
 /// Files go in groups by what they are, as in the C#'s pane, with an icon
 /// for the group and one for its files; the last group takes everything else.
-const GROUPS: [(&str, &[&str], &str, &str); 8] = [
+const GROUPS: [(&str, &[&str], &str, &str); 9] = [
     ("Maps", &["ymap"], icon::MAP_TRIFOLD, icon::MAP_PIN),
     ("Archetypes", &["ytyp"], icon::STACK, icon::FILE_CODE),
     ("Models", &["ydr", "ydd", "yft"], icon::CUBE, icon::CUBE),
@@ -101,12 +101,21 @@ const GROUPS: [(&str, &[&str], &str, &str); 8] = [
     // Last, for the groups' numbers (kept for the folded ones) to stay.
     ("Animations", &["json"], icon::PERSON_ARMS_SPREAD, icon::PERSON_ARMS_SPREAD),
     ("Navmeshes", &["ynv"], icon::FOOTPRINTS, icon::POLYGON),
+    // The game's zones edited, and zones of the project's own: `amv_zone_<n>`'s
+    // ymt and ytd (see `group_of`).
+    ("Ambient zones", &[], icon::SUN_DIM, icon::BOUNDING_BOX),
 ];
+
+/// The group of the ambient mask volume zones' files.
+const AMBIENT_ZONES: usize = 8;
 
 /// The group of what has none of its own.
 const OTHER: usize = 5;
 
 fn group_of(name: &str) -> usize {
+    if name.to_lowercase().starts_with("amv_zone_") {
+        return AMBIENT_ZONES;
+    }
     let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     GROUPS.iter().position(|g| g.1.contains(&ext.as_str())).unwrap_or(OTHER)
 }

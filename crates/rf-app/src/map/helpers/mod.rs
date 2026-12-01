@@ -90,7 +90,10 @@ impl Mode {
             }
             Mode::InteriorInstance => "The interiors' rooms, portals and time cycle modifiers",
             Mode::TimeCycleModifier => "The ymaps' time cycle modifier boxes",
-            Mode::AmbientMaskVolume => "The ambient mask volumes",
+            Mode::AmbientMaskVolume => {
+                "The ambient mask volumes, which darken the ambient light inside buildings: switch them off and edit \
+                 them in Properties, move them with the gizmo, Delete removes them"
+            }
             Mode::Scenario => "The scenario points",
         }
     }

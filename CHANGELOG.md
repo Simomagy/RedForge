@@ -8,6 +8,26 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Ambient mask volumes** can be edited: in the Ambient Mask Volume mode,
+  select the game's volumes (the boxes that darken the ambient light inside
+  its buildings) to switch them off, which takes away the dark patch a
+  removed or moved building leaves, delete them, or edit their falloffs,
+  blending and flags in Properties, for every one selected. The gizmo and
+  Properties' Box move, turn (about Z, as the game reads them) and resize
+  them, with a warning that a volume's textures were baked for the building
+  it was on; Duplicate makes a copy with a new uuid and copies of its
+  textures. A zone changed goes in the project as `amv_zone_<n>.ymt` with
+  its textures in `amv_zone_<n>.ytd` (the Project pane's Ambient zones), is
+  autosaved, and exported replaces the game's zone of that number (tested in
+  RedM, which numbers the zones as the game's update_4 does). Switched off
+  volumes are drawn darker.
+
+### Changed
+- An edited game zone (0 to 182) in a project no longer stops the export
+  from baking ambient mask volumes for the project's own interiors: only a
+  zone numbered after the game's does.
+
 ## [2.9.3] - 2026-11-30
 
 ### Added

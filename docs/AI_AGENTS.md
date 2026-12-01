@@ -252,6 +252,15 @@ verified:
   then 184 for a second resource on the same server: zone 212 didn't load.
   `amv-bake` also reports rooms without a time cycle or probe, and entities
   without flags 0x180000.
+- **A game building's dark patch**: a removed or moved game building leaves
+  its ambient mask volumes behind, which darken what's there now. Edit the
+  game's zone of them (the app's Ambient Mask Volume mode, or the zone's
+  `.ymt.pso.xml`): set the items' `enabled` to false, or delete them, and
+  stream `amv_zone_N.ymt` with its `.ytd` (tested in RedM). Zone numbers are
+  update_4's, which RedM uses: Valentine's saloon is zone 13, Tumbleweed's
+  zone 94 (89 in the base game). A moved or resized item still lights as
+  its textures were baked; a copy needs a new `uuid` and copies of its two
+  textures, `<uuid>_0` and `<uuid>_1`.
 - **A prop inside an interior** belongs to the interior, not to a ymap: its
   `CEntityDef` goes in the `CMloArchetypeDef`'s `entities`, in the
   interior's own coordinates, and its index in that list goes in the

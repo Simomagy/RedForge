@@ -877,3 +877,83 @@ fn move_and_paste_into_an_interior() {
     ed.undo();
     assert!(ed.edited_types().is_empty());
 }
+
+/// Valentine saloon's ambient mask volume zone, as the in-game test had it
+/// (every item switched off), with an item deleted, one copied and moved:
+/// undo, saving into a project with its textures, opening it again, and an
+/// autosave put back.
+#[test]
+fn amv_zone_edit_save_and_reopen() {
+    use rf_editor::AmvRef;
+    use rf_formats::formats::ytd::TextureDictionary;
+    let Some(mut ed) = editor() else { return };
+    let game = ed.open_amv_zone(13).unwrap().root.clone();
+    let n = ed.amv_zone(13).unwrap().len() as u32;
+    assert_eq!(n, 29);
+    let all: Vec<AmvRef> = (0..n).map(|index| AmvRef { zone: 13, index }).collect();
+    let enabled = |ed: &Editor| all.iter().filter(|r| ed.amv_item(**r).is_some_and(|i| i.bool("enabled"))).count();
+    let on = enabled(&ed);
+    assert!(on > 20);
+
+    assert!(ed.set_amv_enabled(&all, false).unwrap());
+    assert_eq!(enabled(&ed), 0);
+    // Nothing to change: no step.
+    assert!(!ed.set_amv_enabled(&all, false).unwrap());
+    ed.undo();
+    assert!(Arc::ptr_eq(&ed.amv_zone(13).unwrap().root, &game));
+    ed.redo();
+    assert_eq!(enabled(&ed), 0);
+
+    // The first deleted, the next copied and moved a metre.
+    let first = AmvRef { zone: 13, index: 0 };
+    let source_uuid = ed.amv_item(AmvRef { zone: 13, index: 1 }).unwrap().u64("uuid");
+    assert_eq!(ed.delete_amv_items(&[first]).unwrap(), 1);
+    assert_eq!(ed.amv_zone(13).unwrap().len(), 28);
+    let copy = ed.duplicate_amv_items(&[first]).unwrap()[0];
+    assert_eq!(copy, AmvRef { zone: 13, index: 28 });
+    let copy_uuid = ed.amv_item(copy).unwrap().u64("uuid");
+    assert_ne!(copy_uuid, source_uuid);
+    assert!(!ed.amv_moved(first));
+    let mut p = ed.amv_placement(copy).unwrap();
+    p.position.x += 1.0;
+    ed.set_amv_placements("Move", &[(copy, p)]).unwrap();
+    assert!(ed.amv_moved(copy));
+
+    // Saved with the project: the zone and its textures, the copy's among them.
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("amv.rfproj");
+    ed.new_project(&proj).unwrap();
+    assert!(ed.save_all().unwrap().is_empty());
+    let (ymt, ytd) = (dir.path().join("amv_zone_13.ymt"), dir.path().join("amv_zone_13.ytd"));
+    assert!(ymt.exists() && ytd.exists());
+    let dict = rf_formats::rsc8::read_resource(&std::fs::read(&ytd).unwrap(), |r, _| {
+        TextureDictionary::read(r, &HashIndex::new())
+    })
+    .unwrap();
+    let names: Vec<String> =
+        dict.textures.unwrap().into_iter().flatten().filter_map(|t| t.name().map(str::to_owned)).collect();
+    assert!(names.contains(&format!("{copy_uuid}_0")) && names.contains(&format!("{copy_uuid}_1")));
+    assert!(names.contains(&format!("{source_uuid}_0")));
+
+    // Opened again.
+    ed.close_project();
+    assert!(ed.amv_zone(13).is_none());
+    let problems = ed.open_project(&proj).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    let entries = ed.project_entries();
+    let names: Vec<(&str, bool)> = entries.iter().map(|e| (e.name.as_str(), e.dirty)).collect();
+    assert_eq!(names, [("amv_zone_13.ytd", false), ("amv_zone_13.ymt", false)]);
+    assert_eq!(ed.amv_zone(13).unwrap().len(), 29);
+    assert!(ed.amv_moved(copy));
+    assert_eq!(ed.amv_item(copy).unwrap().u64("uuid"), copy_uuid);
+
+    // A change autosaved, undone, and put back.
+    ed.set_amv_enabled(&[first], true).unwrap();
+    let saves = dir.path().join("autosave");
+    assert_eq!(ed.autosave(&saves, Some(&proj)).unwrap(), 1);
+    ed.undo();
+    assert!(!ed.amv_item(first).unwrap().bool("enabled"));
+    assert_eq!(ed.restore_autosave(&saves).unwrap(), 1);
+    assert!(ed.amv_item(first).unwrap().bool("enabled"));
+    assert!(ed.has_unsaved());
+}

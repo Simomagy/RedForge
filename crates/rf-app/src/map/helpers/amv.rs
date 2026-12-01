@@ -1,13 +1,16 @@
 //! "Ambient Mask Volume": the items of every placed ambient mask volume zone
 //! (`RDR2AMVZone`, the `amv_zone_<n>` ymts), boxes as `RDR2AMVZoneItem`
-//! makes them.
+//! makes them. A zone open in the editor is drawn as it is there (its edits,
+//! or the project's file), switched off items darker.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rf_formats::formats::databag::DataBag;
 use rf_formats::hash::{HashIndex, joaat};
+use rf_render::HelperMesh;
 
 use super::fields;
 use super::shapes::Shapes;
@@ -21,6 +24,7 @@ struct Volume {
     transform: Mat4,
     centre: Vec3,
     radius: f32,
+    colour: [u8; 4],
     info: Arc<PartInfo>,
 }
 
@@ -31,6 +35,14 @@ pub struct AmbientMasks {
     version: Option<u64>,
     loading: Option<Receiver<Vec<Volume>>>,
     parts: Vec<HelperPart>,
+    /// The zones open in the editor, as drawn: each one's data then, and its
+    /// parts.
+    open: HashMap<u32, (Arc<DataBag>, Vec<HelperPart>)>,
+}
+
+/// An item's colour: switched off darker.
+fn colour(item: &DataBag) -> [u8; 4] {
+    if item.bool(ENABLED) { rgba(0.75, 0.75, 0.75, 1.0) } else { rgba(0.32, 0.32, 0.36, 1.0) }
 }
 
 impl AmbientMasks {
@@ -47,23 +59,51 @@ impl AmbientMasks {
             match rx.try_recv() {
                 Ok(volumes) => {
                     let mesh = shapes.unit_box(c.gpu, false);
-                    let part = |v: Volume| HelperPart {
-                        key: v.key,
-                        mesh: mesh.clone(),
-                        transform: v.transform,
-                        colour: rgba(0.75, 0.75, 0.75, 1.0),
-                        centre: v.centre,
-                        radius: v.radius,
-                        info: v.info,
-                    };
-                    self.parts = volumes.into_iter().map(part).collect();
+                    self.parts = volumes.into_iter().map(|v| v.part(&mesh)).collect();
                     self.loading = None;
                 }
                 Err(TryRecvError::Disconnected) => self.loading = None,
                 Err(TryRecvError::Empty) => {}
             }
         }
-        out.extend(self.parts.iter().cloned());
+        // The zones open in the editor, made again when their data changes.
+        let docs: HashMap<u32, Arc<DataBag>> = c.editor.amv_zones().map(|z| (z.number, z.root.clone())).collect();
+        self.open.retain(|n, _| docs.contains_key(n));
+        for (number, root) in &docs {
+            if self.open.get(number).is_some_and(|(r, _)| Arc::ptr_eq(r, root)) {
+                continue;
+            }
+            let mesh = shapes.unit_box(c.gpu, false);
+            let zone = rf_editor::amv::zone_name(*number);
+            let parts = rf_editor::amvzone::items(root)
+                .iter()
+                .enumerate()
+                .filter_map(|(k, b)| Some((k, b.as_ref()?)))
+                .map(|(k, b)| {
+                    let key = HelperKey { mode: Mode::AmbientMaskVolume, source: *number, group: 0, index: k as u32 };
+                    volume(key, b, &zone, &c.game.hashes).part(&mesh)
+                })
+                .collect();
+            self.open.insert(*number, (root.clone(), parts));
+        }
+        out.extend(self.parts.iter().filter(|p| !self.open.contains_key(&p.key.source)).cloned());
+        for (_, parts) in self.open.values() {
+            out.extend(parts.iter().cloned());
+        }
+    }
+}
+
+impl Volume {
+    fn part(self, mesh: &Arc<HelperMesh>) -> HelperPart {
+        HelperPart {
+            key: self.key,
+            mesh: mesh.clone(),
+            transform: self.transform,
+            colour: self.colour,
+            centre: self.centre,
+            radius: self.radius,
+            info: self.info,
+        }
     }
 }
 
@@ -78,10 +118,10 @@ fn volumes(game: &Game) -> Vec<Volume> {
         let Some(f) = data.stream_entry("ymt", hash) else { break };
         let Some(doc) = rf_game::load_doc(&game.fs, &game.hashes, f) else { break };
         let zone = super::scenario::file_name(game, f);
-        // Numbered as in the list, missing items too.
+        // Numbered as in the list, missing items too; by the zone's number.
         let items = doc.bag.bags(AMV_LIST).into_iter().flatten().enumerate();
         for (k, b) in items.filter_map(|(k, b)| Some((k, b.as_ref()?))) {
-            let key = HelperKey { mode: Mode::AmbientMaskVolume, source: hash, group: 0, index: k as u32 };
+            let key = HelperKey { mode: Mode::AmbientMaskVolume, source: i, group: 0, index: k as u32 };
             out.push(volume(key, b, &zone, &game.hashes));
         }
         zones += 1;
@@ -91,6 +131,7 @@ fn volumes(game: &Game) -> Vec<Volume> {
 }
 
 const AMV_LIST: u32 = 0xF9E7_4101; // "amvList"
+const ENABLED: u32 = 0x5B12_990F; // "enabled"
 const POSITION: u32 = 0x0116_6164; // "position"
 const SCALE: u32 = 0x5003_2CDC; // "scale"
 const ROTATION: u32 = 0x77DD_4010; // "rotation"
@@ -176,6 +217,7 @@ fn volume(key: HelperKey, b: &DataBag, zone: &str, hashes: &HashIndex) -> Volume
         transform: Mat4::from_scale_rotation_translation(size, orientation(rotation), centre),
         centre,
         radius: size.length() * 0.5,
+        colour: colour(b),
         info: Arc::new(info),
     }
 }

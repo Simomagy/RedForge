@@ -20,6 +20,7 @@
 //!   entity sets point at them by index, which deletes keep right.
 
 pub mod amv;
+pub mod amvzone;
 pub mod anim;
 pub mod autosave;
 pub mod batches;
@@ -47,6 +48,7 @@ use rf_formats::rpf8::{FileRef, Rpf8FileSystem};
 use rf_game::GameData;
 pub use rf_world::{EntityId, World};
 
+pub use crate::amvzone::{AmvRef, ZoneDoc};
 pub use crate::navmesh::{NavmeshDoc, PolyRef};
 pub use crate::occlusion::{OccluderId, OccluderKind};
 pub use crate::placement::Placement;
@@ -135,6 +137,8 @@ pub enum DocKey {
     Navmesh(u32),
     /// What's drawn on the pause map (kept in the `.rfproj`).
     PauseMap,
+    /// An ambient mask volume zone (`amv_zone_<n>.ymt`), by number.
+    AmvZone(u32),
 }
 
 /// A file's data, shared between the document and the undo steps.
@@ -191,6 +195,7 @@ pub struct Editor {
     maps: HashMap<u32, MapDoc>,
     types: HashMap<FileRef, TypesDoc>,
     navmeshes: HashMap<u32, navmesh::NavmeshDoc>,
+    amv_zones: HashMap<u32, amvzone::ZoneDoc>,
     selection: Vec<EntityId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -239,6 +244,7 @@ impl Editor {
             maps: HashMap::new(),
             types: HashMap::new(),
             navmeshes: HashMap::new(),
+            amv_zones: HashMap::new(),
             selection: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -426,6 +432,7 @@ impl Editor {
             (DocKey::Map(name), None) => self.apply_map(name, None),
             (DocKey::Types(file), Some(Root::Bag(root))) => self.apply_types(file, root),
             (DocKey::Navmesh(name), Some(Root::Navmesh(root))) => self.apply_navmesh(name, root),
+            (DocKey::AmvZone(number), Some(Root::Bag(root))) => self.apply_amv_zone(number, root),
             (DocKey::PauseMap, Some(Root::PauseMap(root))) => self.apply_pause_map(root),
             (DocKey::PauseMap, None) => self.apply_pause_map(Arc::default()),
             _ => {}
@@ -445,6 +452,7 @@ impl Editor {
         match key {
             DocKey::Map(name) => self.map(name).map(|m| &m.root),
             DocKey::Types(file) => self.types.get(&file).map(|t| &t.root),
+            DocKey::AmvZone(number) => self.amv_zones.get(&number).map(|z| &z.root),
             DocKey::Navmesh(_) | DocKey::PauseMap => None,
         }
     }
@@ -553,6 +561,11 @@ impl Editor {
                     n.in_project = true;
                 }
             }
+            DocKey::AmvZone(number) => {
+                if let Some(z) = self.amv_zones.get_mut(&number) {
+                    z.in_project = true;
+                }
+            }
             DocKey::PauseMap => {}
         }
     }
@@ -585,6 +598,7 @@ impl Editor {
             self.types.remove(&file);
         }
         self.navmeshes.clear();
+        self.amv_zones.clear();
         self.project = None;
         self.assets.clear();
         self.load_pause_map(None);
@@ -635,6 +649,7 @@ impl Editor {
                 "ymap" => self.load_map_file(f),
                 "ytyp" => self.load_types_file(f),
                 "ynv" => self.load_navmesh_file(f),
+                "ymt" if amvzone::zone_number(f).is_some() => self.load_amv_zone_file(f),
                 _ => Err(String::new()),
             };
             match result {
@@ -721,6 +736,14 @@ impl Editor {
                 dirty: n.is_dirty(),
             });
         }
+        for z in self.amv_zones.values().filter(|z| z.in_project) {
+            out.push(ProjectEntry {
+                name: format!("{}.ymt", z.file_name()),
+                doc: Some(DocKey::AmvZone(z.number)),
+                path: z.path.clone(),
+                dirty: z.is_dirty(),
+            });
+        }
         for f in &self.assets {
             let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
             out.push(ProjectEntry { name, doc: None, path: Some(f.clone()), dirty: false });
@@ -747,6 +770,7 @@ impl Editor {
             DocKey::Map(n) => self.maps.get(&n).map(|m| (m.path.clone(), format!("{}.ymap", m.file_name)))?,
             DocKey::Types(f) => self.types.get(&f).map(|t| (t.path.clone(), format!("{}.ytyp", t.file_name)))?,
             DocKey::Navmesh(n) => self.navmeshes.get(&n).map(|d| (d.path.clone(), format!("{}.ynv", d.file_name)))?,
+            DocKey::AmvZone(n) => self.amv_zones.get(&n).map(|z| (z.path.clone(), format!("{}.ymt", z.file_name())))?,
             // In the .rfproj.
             DocKey::PauseMap => return self.project.as_ref()?.file.clone(),
         };
@@ -758,6 +782,7 @@ impl Editor {
             DocKey::Map(n) => self.save_map(n, path)?,
             DocKey::Types(f) => self.save_types(f, path)?,
             DocKey::Navmesh(n) => self.save_navmesh(n, path)?,
+            DocKey::AmvZone(n) => self.save_amv_zone(n, path)?,
             // It goes in the .rfproj: a project not saved yet is saved there.
             DocKey::PauseMap => {
                 let p = self.project.get_or_insert_with(Project::new);
@@ -793,6 +818,7 @@ impl Editor {
                     DocKey::Map(n) => self.save_map(n, &path)?,
                     DocKey::Types(f) => self.save_types(f, &path)?,
                     DocKey::Navmesh(n) => self.save_navmesh(n, &path)?,
+                    DocKey::AmvZone(n) => self.save_amv_zone(n, &path)?,
                     // Written with the .rfproj, below.
                     DocKey::PauseMap => {}
                 },
@@ -959,6 +985,9 @@ impl Editor {
             }
             Some(DocKey::Navmesh(name)) => {
                 self.navmeshes.remove(&name);
+            }
+            Some(DocKey::AmvZone(number)) => {
+                self.amv_zones.remove(&number);
             }
             // Nothing drawn on the pause map any more.
             Some(DocKey::PauseMap) => {

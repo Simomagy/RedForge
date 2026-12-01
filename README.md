@@ -42,6 +42,9 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Projects**: `.rfproj` files (compatible with RedForge 1.x) hold your
   ymaps, ytyps, models and textures (drop them, or their Sollumz XML, on the
   window), are autosaved, and export as a ready-to-stream RedM resource.
+- **Ambient mask volumes**: switch off the game's where a building was
+  removed or moved (the dark patch it leaves), or edit, move, duplicate and
+  delete them; edited zones are saved and exported with their textures.
 - **Navmeshes**: edit the game's navigation meshes polygon by polygon, block
   areas off, or make them again from the collisions around a new building or
   interior.
@@ -135,10 +138,11 @@ select it for its fields in Properties.
 | Occlusion | The ymaps' box occluders and occlude models |
 | Interior Instance | The interiors' rooms, portals and time cycle modifiers |
 | Time Cycle Modifier | The ymaps' time cycle modifier boxes |
-| Ambient Mask Volume | The ambient mask volumes |
+| Ambient Mask Volume | The ambient mask volumes, which darken the ambient light inside buildings: switch them off, edit their falloffs, blending and flags, move, duplicate or delete them |
 | Scenario | The scenario points around you |
 
-Helpers can't be moved or edited yet.
+Navmesh polygons, occluders and ambient mask volumes can be edited (see
+their modes); the other helpers are there to see and inspect.
 
 ## Placing objects
 

@@ -3,6 +3,7 @@
 // No console window on Windows, but in debug builds (for the logs).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod amv_props;
 mod app;
 mod blender;
 mod browser;

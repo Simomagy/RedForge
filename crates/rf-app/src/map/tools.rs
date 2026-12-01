@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Pos2, Rect, Stroke};
 use glam::{Mat4, Quat, Vec2, Vec3};
-use rf_editor::{Editor, EntityId, OccluderId, OccluderKind, Placement, occlusion};
+use rf_editor::{AmvRef, Editor, EntityId, OccluderId, OccluderKind, Placement, occlusion};
 use rf_render::{CameraView, PickRequest};
 
 use super::helpers::{HelperKey, HelperPart, Mode};
@@ -123,12 +123,23 @@ impl Toast {
     }
 }
 
-/// What the gizmo, the arrows and Delete work on: an entity, or in
-/// "Occlusion" mode an occluder of a ymap.
+/// What the gizmo, the arrows and Delete work on: an entity, in "Occlusion"
+/// mode an occluder of a ymap, in "Ambient Mask Volume" mode a zone's item.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     Entity(EntityId),
     Occluder(OccluderId),
+    Amv(AmvRef),
+}
+
+/// The zone item a helper of "Ambient Mask Volume" mode is.
+pub fn amv_of(key: &HelperKey) -> Option<AmvRef> {
+    (key.mode == Mode::AmbientMaskVolume).then_some(AmvRef { zone: key.source, index: key.index })
+}
+
+/// A zone item's helper.
+pub fn amv_key(r: AmvRef) -> HelperKey {
+    HelperKey { mode: Mode::AmbientMaskVolume, source: r.zone, group: 0, index: r.index }
 }
 
 /// The occluder a helper of "Occlusion" mode is.
@@ -238,9 +249,28 @@ impl Tools {
         self.helper_selection.iter().filter_map(occluder_of).collect()
     }
 
+    /// The selected zone items ("Ambient Mask Volume" mode).
+    pub fn selected_amv(&self) -> Vec<AmvRef> {
+        if self.mode != Mode::AmbientMaskVolume {
+            return Vec::new();
+        }
+        self.helper_selection.iter().filter_map(amv_of).collect()
+    }
+
     /// What the gizmo and the arrows move, and where each is: the selected
-    /// occluders in "Occlusion" mode, else the selected entities.
+    /// occluders in "Occlusion" mode, the zone items in "Ambient Mask Volume"
+    /// mode, else the selected entities.
     fn items(&self, editor: &mut Editor) -> Vec<(Item, Placement)> {
+        let volumes = self.selected_amv();
+        if !volumes.is_empty() {
+            return volumes
+                .into_iter()
+                .filter_map(|r| {
+                    editor.open_amv_zone(r.zone).ok()?;
+                    Some((Item::Amv(r), editor.amv_placement(r)?))
+                })
+                .collect();
+        }
         let occluders = self.selected_occluders();
         if !occluders.is_empty() {
             return occluders
@@ -267,6 +297,7 @@ impl Tools {
             match item {
                 Item::Entity(id) => entities.push((*id, *to)),
                 Item::Occluder(id) => self.helper_preview.push((occluder_key(*id), occlusion::change(from, to))),
+                Item::Amv(r) => self.helper_preview.push((amv_key(*r), occlusion::change(from, to))),
             }
         }
         editor.preview(&entities);
@@ -276,10 +307,21 @@ impl Tools {
     fn commit(&mut self, editor: &mut Editor, label: &str, start: &[(Item, Placement)], now: &[(Item, Placement)]) {
         let mut entities = Vec::new();
         let mut occluders = Vec::new();
+        let mut volumes = Vec::new();
         for ((item, to), (_, from)) in now.iter().zip(start) {
             match item {
                 Item::Entity(id) => entities.push((*id, *to)),
                 Item::Occluder(id) => occluders.push((*id, *from, *to)),
+                Item::Amv(r) => volumes.push((*r, *to)),
+            }
+        }
+        if !volumes.is_empty() {
+            let label = format!("{label} volume{}", if volumes.len() == 1 { "" } else { "s" });
+            match editor.set_amv_placements(&label, &volumes) {
+                // Said each time: what it lights is what was there.
+                Ok(true) => self.say(format!("{label}: a volume's textures were baked for the building it was on")),
+                Ok(false) => {}
+                Err(e) => self.fail(e),
             }
         }
         self.helper_preview.clear();
@@ -298,6 +340,7 @@ impl Tools {
     fn occluder_counts(&self, editor: &Editor) -> Vec<usize> {
         let mut counts: Vec<usize> =
             self.selected_occluders().iter().map(|id| editor.occluder_count(id.map, id.kind)).collect();
+        counts.extend(self.selected_amv().iter().map(|r| editor.amv_zone(r.zone).map_or(0, |z| z.len())));
         if self.mode == Mode::Navmesh {
             counts.extend(self.helper_selection.iter().map(|k| editor.navmesh_polygon_count(k.source)));
         }
@@ -456,6 +499,21 @@ impl Tools {
     }
 
     pub fn duplicate(&mut self, editor: &mut Editor) {
+        let volumes = self.selected_amv();
+        if !volumes.is_empty() {
+            self.finish_drag(editor);
+            match editor.duplicate_amv_items(&volumes) {
+                Ok(copies) => {
+                    self.say(format!(
+                        "Duplicated {}, each with a new uuid (its textures are copied when the zone is saved)",
+                        count(copies.len(), "volume")
+                    ));
+                    self.helper_selection = copies.into_iter().map(amv_key).collect();
+                }
+                Err(e) => self.fail(e),
+            }
+            return;
+        }
         match editor.duplicate_selected() {
             Ok(()) => self.say(format!("Duplicated {}", count(editor.selection().len(), "object"))),
             Err(e) => self.fail(e),
@@ -463,6 +521,18 @@ impl Tools {
     }
 
     pub fn delete(&mut self, editor: &mut Editor) {
+        let volumes = self.selected_amv();
+        if !volumes.is_empty() {
+            self.finish_drag(editor);
+            match editor.delete_amv_items(&volumes) {
+                Ok(n) => self.say(format!("Deleted {}", count(n, "volume"))),
+                Err(e) => self.fail(e),
+            }
+            self.helper_selection.clear();
+            self.selected_parts.clear();
+            self.helper_preview.clear();
+            return;
+        }
         let occluders = self.selected_occluders();
         if !occluders.is_empty() {
             self.finish_drag(editor);
@@ -581,8 +651,10 @@ impl Tools {
         if current.is_empty() {
             return false;
         }
-        // A box occluder only turns about Z.
-        let is_box = |i: &Item| matches!(i, Item::Occluder(o) if o.kind == OccluderKind::Box);
+        // A box occluder only turns about Z, and so does a zone's item (the
+        // game reads its heading alone).
+        let is_box =
+            |i: &Item| matches!(i, Item::Occluder(o) if o.kind == OccluderKind::Box) || matches!(i, Item::Amv(_));
         if self.tool == Tool::Rotate && current.iter().all(|(i, _)| is_box(i)) {
             modes = GizmoMode::RotateZ.into();
         }
@@ -702,6 +774,10 @@ impl Tools {
                                 Item::Entity(_) => (*item, p.lock_scale_xy(start)),
                                 // A box's turn is about Z, whatever the gizmo gave.
                                 Item::Occluder(o) if o.kind == OccluderKind::Box => {
+                                    let orientation = Quat::from_rotation_z(occlusion::yaw(&p));
+                                    (*item, Placement { orientation, ..p })
+                                }
+                                Item::Amv(_) => {
                                     let orientation = Quat::from_rotation_z(occlusion::yaw(&p));
                                     (*item, Placement { orientation, ..p })
                                 }

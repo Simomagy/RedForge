@@ -40,7 +40,8 @@ pub struct Autosave {
 /// A file in an autosave: which document, and the file in its folder.
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
-    /// `ymap`, `ytyp`, `ynv` or `pausemap` (its JSON).
+    /// `ymap`, `ytyp`, `ynv`, `amvzone` (its ymt, with its ytd as
+    /// `<file>.ytd`) or `pausemap` (its JSON).
     pub kind: String,
     /// The ymap's file name, or the ytyp's path in the game's files.
     pub name: String,
@@ -64,6 +65,7 @@ impl Editor {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut files = Vec::new();
         for (i, e) in self.project_entries().into_iter().filter(|e| e.dirty).enumerate() {
+            let mut extra = None;
             let (kind, name, bytes) = match e.doc {
                 Some(DocKey::Map(n)) => {
                     let doc = self.maps.get(&n).ok_or("no such ymap")?;
@@ -74,6 +76,11 @@ impl Editor {
                     let doc = self.navmesh(n).ok_or("no such navmesh")?;
                     ("ynv", doc.file_name.clone(), self.navmesh_bytes(n)?)
                 }
+                Some(DocKey::AmvZone(n)) => {
+                    let (ymt, ytd) = self.amv_zone_bytes(n)?;
+                    extra = Some(ytd);
+                    ("amvzone", n.to_string(), ymt)
+                }
                 Some(DocKey::PauseMap) => {
                     let json = serde_json::to_string(&self.pause_map().to_json()).map_err(|e| e.to_string())?;
                     ("pausemap", crate::pausemap::DOC_NAME.to_owned(), json.into_bytes())
@@ -82,6 +89,9 @@ impl Editor {
             };
             let file = format!("{i}.{kind}");
             std::fs::write(dir.join(&file), bytes).map_err(|e| e.to_string())?;
+            if let Some(ytd) = extra {
+                std::fs::write(dir.join(format!("{file}.ytd")), ytd).map_err(|e| e.to_string())?;
+            }
             files.push(Saved { kind: kind.into(), name, file });
         }
         let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -104,6 +114,13 @@ impl Editor {
                 let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", s.name))?;
                 let data = crate::pausemap::project_file::read(&json);
                 navmeshes.push((DocKey::PauseMap, Root::PauseMap(Arc::new(data))));
+                continue;
+            }
+            if s.kind == "amvzone" {
+                let number: u32 = s.name.parse().map_err(|_| format!("{}: not a zone number", s.name))?;
+                let ytd = std::fs::read(dir.join(format!("{}.ytd", s.file))).ok();
+                let root = self.restore_amv_zone(number, &bytes, ytd)?;
+                navmeshes.push((DocKey::AmvZone(number), root));
                 continue;
             }
             if s.kind == "ynv" {

@@ -138,7 +138,8 @@ pub fn export(
     }
     // An interior with no ambient mask volume is lit as if outdoors, its metals
     // black by day: one is baked for each into zone `zone`, unless the project
-    // has a zone of its own. And one with no reflection probe has nothing of
+    // has a zone of its own (a game zone edited doesn't count). And one with no
+    // reflection probe has nothing of
     // its own for them to reflect.
     let baked = amv::bake_project(files, zone, hashes);
     if let Some(zone) = &baked.zone {
@@ -311,6 +312,14 @@ mod tests {
         // the whole of it, which needs no time cycle; and it has its probe now.)
         assert_eq!(done.notes.len(), 1, "{:?}", done.notes);
         assert!(done.notes[0].contains("1 of 1 entities"), "{:?}", done.notes);
+
+        // A game zone edited is about the game's buildings: the volume is baked all the same.
+        let game_zone = dir.path().join("amv_zone_13.ymt");
+        std::fs::write(&game_zone, b"x").unwrap();
+        let with_game: Vec<PathBuf> = files.iter().cloned().chain([game_zone]).collect();
+        let kept = export(&res, &with_game, &BTreeMap::new(), &done.written, 184, &hashes, &[]).unwrap();
+        assert_eq!(kept.volumes, done.volumes);
+        assert!(done.volumes > 0);
 
         // With a zone of its own in the project no volume is baked, and the one baked before goes.
         let own = dir.path().join("amv_zone_200.ymt");
