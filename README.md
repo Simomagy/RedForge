@@ -247,9 +247,9 @@ the packages (MSI, Arch, AUR, `.deb`, AppImage, Flatpak) are built.
 What's planned for the next versions is on the
 [RedForge Roadmap](https://github.com/users/Simomagy/projects/3) board: one
 milestone per version. Navmesh editing (2.7 and 2.8) and the pause map and
-minimap editor (2.9) are done; next come scenario points and ambient mask
-volumes, vehicles, and animations in Blender. Each area is an epic issue with
-its parts as sub-issues.
+minimap editor (2.9) are done; next come ambient mask volumes and a brush for
+grass, trees and plants, navmesh geometry, animations in Blender, vehicles,
+and scenario points. Each area is an epic issue with its parts as sub-issues.
 
 ## Contributing
 
