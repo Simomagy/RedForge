@@ -99,6 +99,13 @@ impl Properties {
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, tools: Option<&mut Tools>) {
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             let mut tools = tools;
+            // The grass brush's options first while it's the tool.
+            if let Some(t) = tools.as_deref_mut()
+                && t.tool == crate::map::tools::Tool::Grass
+            {
+                crate::grass_brush::ui(ui, editor, t);
+                ui.separator();
+            }
             match tools.as_deref_mut() {
                 Some(t) if t.navmesh_preview.is_some() => {
                     crate::navmesh_props::preview_ui(ui, editor, t, &mut self.error);

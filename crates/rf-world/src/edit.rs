@@ -36,7 +36,7 @@ impl World {
     /// name the world doesn't know, adds it as a new ymap called `file_name`.
     /// The map is rebuilt now and stays loaded until [`World::clear_map`];
     /// its streaming box grows to take in its entities (each one's box and
-    /// `lodDist` around it).
+    /// `lodDist` around it) and its batches (as far as they show).
     pub fn set_map(&mut self, name: u32, file_name: &str, bag: Arc<DataBag>) {
         let node = match self.by_name.get(&name) {
             Some(&n) => n,
@@ -56,6 +56,12 @@ impl World {
             let d = e.lod_dist.max(0.0);
             reach.extend(e.bounds.min.map(|v| v - d));
             reach.extend(e.bounds.max.map(|v| v + d));
+        }
+        // Its batches (painted grass, placed trees), as far as they show.
+        for b in map.batches.iter().filter(|b| b.bounds != Aabb::EMPTY && !b.is_empty()) {
+            let d = b.lod_dist_max.max(0.0);
+            reach.extend(b.bounds.min.map(|v| v - d));
+            reach.extend(b.bounds.max.map(|v| v + d));
         }
         // Its occluders too: one moved out of the box would stop showing.
         for b in &map.helpers.box_occluders {

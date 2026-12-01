@@ -4,8 +4,8 @@
 //! The controls follow the C# RedForge: right click selects (Ctrl adds or
 //! removes; a left click selects too), left drag looks around or drags the
 //! gizmo, Shift at the start of a gizmo drag drags copies. Q moves, E
-//! rotates, T scales, P places, V goes back to plain selecting, `.` switches
-//! between world and object axes. The editing keys (undo, copy, delete...)
+//! rotates, T scales, P places, B paints or erases grass, V goes back to
+//! plain selecting, `.` switches between world and object axes. The editing keys (undo, copy, delete...)
 //! work wherever the focus is ([`Tools::edit_keys`]).
 
 use std::sync::Arc;
@@ -28,6 +28,8 @@ pub enum Tool {
     Scale,
     /// Clicks place [`Tools::place_archetype`].
     Place,
+    /// Dragging paints grass, or erases it ([`Tools::grass`]).
+    Grass,
 }
 
 /// The snapping steps the C# offers.
@@ -107,6 +109,18 @@ pub struct Tools {
     cursor: Option<(Pos2, Pos2)>,
     /// How far the drag went, shown by the mouse.
     readout: Option<(String, Pos2)>,
+    /// The grass brush's settings.
+    pub grass: rf_editor::grass::GrassBrush,
+    /// Erasing rather than painting (Shift does the other).
+    pub grass_erase: bool,
+    /// The grass types' search, in the brush's options.
+    pub grass_search: String,
+    /// Where and when the last dab of the stroke was.
+    grass_dab: Option<(Vec3, Instant)>,
+    /// The stroke going on: its step's label; whether a dab failed (no
+    /// more until the button's let go).
+    grass_stroke: Option<(&'static str, bool)>,
+    grass_seed: u64,
 }
 
 /// A message for a few seconds, over the bottom of the window.
@@ -225,6 +239,12 @@ impl Default for Tools {
             last_move: None,
             cursor: None,
             readout: None,
+            grass: Default::default(),
+            grass_erase: false,
+            grass_search: String::new(),
+            grass_dab: None,
+            grass_stroke: None,
+            grass_seed: 1,
         }
     }
 }
@@ -383,7 +403,7 @@ fn from_transform(t: &Transform) -> Placement {
 }
 
 /// Where a point of the view is on screen.
-fn to_screen(rect: Rect, ndc: Vec2) -> Pos2 {
+pub fn to_screen(rect: Rect, ndc: Vec2) -> Pos2 {
     Pos2::new(rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(), rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height())
 }
 
@@ -406,6 +426,57 @@ impl Tools {
     /// The message showing now.
     pub fn toast(&self) -> Option<&Toast> {
         self.toast.as_ref().filter(|t| t.at.elapsed() < t.lasts())
+    }
+
+    /// The grass brush while the button's down on the map: a dab where the
+    /// mouse points, when it has moved on a third of the brush or a quarter
+    /// of a second went by, each a part of the stroke; the stroke's step
+    /// when the button's let go. Shift does the other of painting and
+    /// erasing.
+    pub fn grass_input(&mut self, editor: &mut Editor, held: bool, shift: bool) {
+        if !held {
+            if let Some((label, _)) = self.grass_stroke.take() {
+                editor.end_stroke(label);
+            }
+            self.grass_dab = None;
+            return;
+        }
+        let Some(p) = self.hover_point else { return };
+        let erase = self.grass_erase != shift;
+        if self.grass_stroke.is_some_and(|(_, failed)| failed) {
+            return;
+        }
+        let spacing = (self.grass.radius * 0.33).max(0.2);
+        if let Some((last, at)) = self.grass_dab
+            && last.distance(p) < spacing
+            && at.elapsed() < Duration::from_millis(250)
+        {
+            return;
+        }
+        self.grass_seed =
+            self.grass_seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let done = if erase {
+            editor.erase_grass(p, &self.grass, self.grass_seed)
+        } else {
+            editor.paint_grass(p, &self.grass, self.grass_seed)
+        };
+        let failed = match done {
+            Ok(n) => {
+                let types: Vec<String> = self.grass.types.iter().map(|t| editor.hashes().name(*t)).collect();
+                log::debug!(
+                    "grass brush: {} {n} at {p} ({})",
+                    if erase { "erased" } else { "painted" },
+                    types.join(", ")
+                );
+                false
+            }
+            Err(e) => {
+                self.fail(e);
+                true
+            }
+        };
+        self.grass_dab = Some((p, Instant::now()));
+        self.grass_stroke = Some((if erase { "Erase grass" } else { "Paint grass" }, failed));
     }
 
     pub fn undo(&mut self, editor: &mut Editor) {
@@ -639,7 +710,7 @@ impl Tools {
             Tool::Move => GizmoMode::all_translate(),
             Tool::Rotate => GizmoMode::all_rotate(),
             Tool::Scale => GizmoMode::all_scale(),
-            Tool::Select | Tool::Place => {
+            Tool::Select | Tool::Place | Tool::Grass => {
                 self.finish_drag(editor);
                 return false;
             }
@@ -1012,6 +1083,18 @@ impl Tools {
                 None => self.say("Choose what to place in Objects first"),
             }
         }
+        if pressed(Key::B) {
+            self.tool = if self.tool == Tool::Grass { Tool::Select } else { Tool::Grass };
+        }
+        // The brush's size: [ smaller, ] bigger.
+        if self.tool == Tool::Grass {
+            if pressed(Key::OpenBracket) {
+                self.grass.radius = (self.grass.radius / 1.25).max(0.25);
+            }
+            if pressed(Key::CloseBracket) {
+                self.grass.radius = (self.grass.radius * 1.25).min(60.0);
+            }
+        }
         if pressed(Key::V) {
             self.tool = Tool::Select;
         }
@@ -1019,7 +1102,7 @@ impl Tools {
             self.local = !self.local;
         }
         if pressed(Key::Escape) && !self.cancel_drag(editor) {
-            if self.tool == Tool::Place {
+            if self.tool == Tool::Place || self.tool == Tool::Grass {
                 self.tool = Tool::Select;
             } else {
                 editor.select(Vec::new());
@@ -1046,7 +1129,7 @@ fn readout(tool: Tool, start: &Placement, now: &Placement) -> Option<String> {
             let s = now.scale / start.scale.max(Vec3::splat(1e-6));
             Some(format!("× {:.2}, {:.2}", s.x, s.z))
         }
-        Tool::Select | Tool::Place => None,
+        Tool::Select | Tool::Place | Tool::Grass => None,
     }
 }
 

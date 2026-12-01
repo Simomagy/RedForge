@@ -24,6 +24,7 @@ pub mod amvzone;
 pub mod anim;
 pub mod autosave;
 pub mod batches;
+pub mod grass;
 pub mod interior;
 pub mod lod;
 pub mod lodlights;
@@ -197,6 +198,12 @@ pub struct Editor {
     types: HashMap<FileRef, TypesDoc>,
     navmeshes: HashMap<u32, navmesh::NavmeshDoc>,
     amv_zones: HashMap<u32, amvzone::ZoneDoc>,
+    /// The brush stroke going on: each document it changed, as it was before.
+    stroke: HashMap<DocKey, Option<Root>>,
+    /// The static collision read for the brush, by square.
+    ground: HashMap<(i32, i32), Arc<grass::GroundTile>>,
+    materials: std::sync::OnceLock<rf_game::materials::Materials>,
+    grass_types: std::sync::OnceLock<Vec<(u32, String)>>,
     selection: Vec<EntityId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -246,6 +253,10 @@ impl Editor {
             types: HashMap::new(),
             navmeshes: HashMap::new(),
             amv_zones: HashMap::new(),
+            stroke: HashMap::new(),
+            ground: HashMap::new(),
+            materials: std::sync::OnceLock::new(),
+            grass_types: std::sync::OnceLock::new(),
             selection: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -299,6 +310,7 @@ impl Editor {
             Arc::new(self.base_data.with_project(&self.fs, &self.hashes, &refs))
         };
         if !Arc::ptr_eq(&data, &self.data) {
+            self.ground.clear();
             self.data = data.clone();
             self.world.set_data(data);
             self.data_changed = true;
@@ -1312,6 +1324,7 @@ impl Editor {
     }
 
     fn commit_with_selection(&mut self, label: &str, roots: Vec<(DocKey, Root)>, selection: Vec<EntityId>) {
+        self.end_stroke("Brush stroke");
         let mut docs = Vec::new();
         for (key, after) in roots {
             let before = self.doc_root(key);
@@ -1906,6 +1919,7 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> Option<String> {
+        self.end_stroke("Brush stroke");
         let step = self.undo.pop()?;
         for (key, before, _) in &step.docs {
             self.apply(*key, before.clone());
@@ -1917,6 +1931,7 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> Option<String> {
+        self.end_stroke("Brush stroke");
         let step = self.redo.pop()?;
         for (key, _, after) in &step.docs {
             self.apply(*key, after.clone());

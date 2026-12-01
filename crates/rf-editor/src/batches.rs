@@ -25,6 +25,8 @@ const CELL_SIZE: u32 = 0x0C70_D409;
 const GRID_SIZE_X: u32 = 0x6BC7_D2C4;
 const GRID_SIZE_Y: u32 = 0x1E6D_3810;
 const ROW_SPAN: u32 = 0xE88B_A592;
+const NORMAL_X: u32 = 0xBB0B_13F0;
+const NORMAL_Y: u32 = 0x1051_BE7C;
 const INSTANCED_DATA: &str = "instancedData";
 const PROP_INSTANCE_LIST: &str = "PropInstanceList";
 const INSTANCE_LIST: &str = "InstanceList";
@@ -213,6 +215,124 @@ pub fn add(
     let i = items.len() - 1;
     refit(root, &[(false, b as u32)], bounds);
     Some((false, b as u32, i as u32))
+}
+
+/// A grass instance to add: where, the ground's normal there, its scale and
+/// its turn about Z.
+#[derive(Clone, Copy, Debug)]
+pub struct GrassPoint {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub scale: f32,
+    pub yaw: f32,
+}
+
+/// The `NormalX`/`NormalY` byte of a normal's part.
+fn normal_byte(v: f32) -> u8 {
+    ((v.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0).round() as u8
+}
+
+/// Adds grass instances of an archetype to the map's grass batch of it,
+/// made like `template` (a batch of the game's of that archetype) if there's
+/// none. A grass instance's position is stored in its batch's box, 16 bits
+/// an axis: a box the new ones don't fit in grows, and the instances already
+/// there are stored again in it. The population grid is rebuilt. Gives the
+/// batch's place in the list.
+pub fn add_grass(
+    root: &mut DataBag,
+    archetype: u32,
+    template: &DataBag,
+    points: &[GrassPoint],
+    bounds: &dyn Fn(&DataBag) -> Option<Bounds>,
+) -> Option<u32> {
+    const GRASS_INSTANCE_LIST: &str = "GrassInstanceList";
+    if points.is_empty() {
+        return None;
+    }
+    if batch_list(root, true).is_none() {
+        if root.bag(INSTANCED_DATA).is_none() {
+            root.set_bag(INSTANCED_DATA, Meta::create("rage__fwInstancedMapData"));
+        }
+        root.bag_mut(INSTANCED_DATA)?.set_object(GRASS_INSTANCE_LIST, Some(Value::Bags(Vec::new())));
+    }
+    let list = batch_list_mut(root, true)?;
+    let b = match list.iter().position(|x| x.as_ref().is_some_and(|x| x.hash("archetypeName") == archetype)) {
+        Some(b) => b,
+        None => {
+            let mut batch = template.clone();
+            batch.set_hash("archetypeName", archetype);
+            // Its box starts at the first point, and grows below.
+            let at = points[0].position.extend(0.0).to_array();
+            if let Some(aabb) = batch.bag_mut(BATCH_AABB) {
+                aabb.set_vec4(MIN, at);
+                aabb.set_vec4(MAX, at);
+            }
+            let item = instance_list(template).into_iter().flatten().flatten().next().cloned();
+            batch.set_object(INSTANCE_LIST, Some(Value::Bags(Vec::new())));
+            list.push(Some(batch));
+            let b = list.len() - 1;
+            if let Some(item) = item {
+                return add_items(root, b, Some(item), points, bounds);
+            }
+            b
+        }
+    };
+    add_items(root, b, None, points, bounds)
+}
+
+fn add_items(
+    root: &mut DataBag,
+    b: usize,
+    item: Option<DataBag>,
+    points: &[GrassPoint],
+    bounds: &dyn Fn(&DataBag) -> Option<Bounds>,
+) -> Option<u32> {
+    let batch = batch_list_mut(root, true)?.get_mut(b)?.as_mut()?;
+    let template = item
+        .or_else(|| instance_list(batch).into_iter().flatten().flatten().next().cloned())
+        .or_else(|| Meta::create("rage__fwGrassInstanceListDef__InstanceData"))?;
+    // Where the ones there are, before the box changes.
+    let old: Vec<Mat4> = instance_list(batch)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|i| Mat4::from_cols_array(&instance_transform(batch, true, i)))
+        .collect();
+    let aabb = batch_bounds(batch);
+    let (mut lo, mut hi) = (Vec3::from(aabb.min), Vec3::from(aabb.max));
+    if old.is_empty() {
+        (lo, hi) = (points[0].position, points[0].position);
+    }
+    for p in points {
+        (lo, hi) = (lo.min(p.position), hi.max(p.position));
+    }
+    let grows = lo != Vec3::from(aabb.min) || hi != Vec3::from(aabb.max);
+    if grows {
+        // A little room, so the next strokes nearby don't move them all again.
+        let room = Vec3::new(2.0, 2.0, 1.0);
+        let (lo, hi) = (lo - room, hi + room);
+        if let Some(a) = batch.bag_mut(BATCH_AABB) {
+            a.set_vec4(MIN, lo.extend(0.0).to_array());
+            a.set_vec4(MAX, hi.extend(0.0).to_array());
+        }
+        let snapshot = batch.clone();
+        for (item, m) in instance_list_mut(batch)?.iter_mut().flatten().zip(&old) {
+            set_instance_transform(&snapshot, true, item, &m.to_cols_array());
+        }
+    }
+    let snapshot = batch.clone();
+    let items = instance_list_mut(batch)?;
+    for p in points {
+        let mut item = template.clone();
+        let m =
+            Mat4::from_scale_rotation_translation(Vec3::splat(p.scale), glam::Quat::from_rotation_z(p.yaw), p.position);
+        set_instance_transform(&snapshot, true, &mut item, &m.to_cols_array());
+        item.set_u8(NORMAL_X, normal_byte(p.normal.x));
+        item.set_u8(NORMAL_Y, normal_byte(p.normal.y));
+        items.push(Some(item));
+    }
+    refit(root, &[(true, b as u32)], bounds);
+    Some(b as u32)
 }
 
 /// A prop batch's box grown to its instances, and every batch's population

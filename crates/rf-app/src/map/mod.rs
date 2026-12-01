@@ -495,13 +495,18 @@ impl MapView {
                             (Tool::Rotate, icon::ARROW_CLOCKWISE, "Rotate the selection (E)"),
                             (Tool::Scale, icon::ARROWS_OUT, "Scale the selection (T)"),
                             (Tool::Place, icon::STAMP, "Place the object chosen in Objects (P)"),
+                            (
+                                Tool::Grass,
+                                icon::PAINT_BRUSH,
+                                "Grass brush (B): drag to paint grass, or to erase it (Shift does the other); its options are in Properties",
+                            ),
                         ] {
                             if theme::tool(ui, tools.tool == tool, glyph, tip).clicked() {
                                 tools.tool = tool;
                             }
                         }
                     });
-                    theme::bar_group(ui, "place-in", tools.tool == Tool::Place, |ui| {
+                    theme::bar_group(ui, "place-in", matches!(tools.tool, Tool::Place | Tool::Grass), |ui| {
                         crate::objects::place_in_ui(ui, editor, "map");
                     });
                     theme::bar_group(ui, "gizmo", false, |ui| {
@@ -715,9 +720,11 @@ impl MapView {
         }
         // Shift+drag paints navmesh polygons into the selection, Ctrl+drag
         // draws a box around some: not a look around.
-        let painting = tools.mode == helpers::Mode::Navmesh
+        let painting = (tools.mode == helpers::Mode::Navmesh
             && (ui.input(|i| i.modifiers.shift || i.modifiers.command) || tools.navmesh_box.is_some())
-            && response.dragged_by(egui::PointerButton::Primary);
+            && response.dragged_by(egui::PointerButton::Primary))
+            // The grass brush paints with the left button.
+            || (tools.tool == Tool::Grass && response.dragged_by(egui::PointerButton::Primary));
         self.controls(ui, &response, dt, gizmo || painting);
         let camera = self.camera.camera_view(w.max(1) as f32 / h.max(1) as f32);
         let has_keys = (response.hovered() || response.has_focus()) && !ui.ctx().text_edit_focused();
@@ -1195,8 +1202,18 @@ impl MapView {
             }
         }
 
+        // The grass brush: dabs while the button's down, the stroke's step
+        // when it's let go; a right click leaves it.
+        if tools.tool == Tool::Grass {
+            let held = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+            tools.grass_input(editor, held, ui.input(|i| i.modifiers.shift));
+            if response.secondary_clicked() {
+                tools.tool = Tool::Select;
+            }
+        }
         // A click (no drag): select what's under it, or place there.
-        let clicked = (response.clicked() || response.secondary_clicked()) && !tools.is_dragging();
+        let clicked =
+            (response.clicked() || response.secondary_clicked()) && !tools.is_dragging() && tools.tool != Tool::Grass;
         if clicked && let Some(pos) = response.interact_pointer_pos() {
             let ppp = rect.width() / targets.width as f32;
             let (x, y) = (((pos.x - rect.min.x) / ppp) as u32, ((pos.y - rect.min.y) / ppp) as u32);
@@ -1297,7 +1314,7 @@ impl MapView {
             (None, None) => None,
         };
         if let Some(name) = hovered
-            && tools.tool != Tool::Place
+            && !matches!(tools.tool, Tool::Place | Tool::Grass)
             && let Some(mouse) = response.hover_pos()
         {
             let font = egui::FontId::proportional(14.0);
@@ -1326,6 +1343,36 @@ impl MapView {
                 .unwrap_or_else(|| camera.ray(tools::to_ndc(rect, mouse)).at(tools.place_distance(editor)));
             let at = tools.place_at(editor, point, self.camera.yaw).map_or(point, |p| p.position);
             place_note(&painter, editor, mouse, at, ui.visuals().warn_fg_color);
+        }
+        // The grass brush's circle on the ground, and its falloff's.
+        if tools.tool == Tool::Grass
+            && response.hover_pos().is_some()
+            && let Some(at) = tools.hover_point
+        {
+            let erase = tools.grass_erase != ui.input(|i| i.modifiers.shift);
+            let colour =
+                if erase { egui::Color32::from_rgb(255, 120, 90) } else { egui::Color32::from_rgb(120, 230, 110) };
+            let b = &tools.grass;
+            let inner = b.radius * (1.0 - b.falloff.clamp(0.0, 1.0));
+            for (r, width) in [(b.radius, 2.0), (inner, 1.0)] {
+                if r < 0.05 {
+                    continue;
+                }
+                let n = 64;
+                let points: Vec<Option<egui::Pos2>> = (0..=n)
+                    .map(|k| {
+                        let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                        let p = at.truncate() + glam::Vec2::from_angle(a) * r;
+                        let z = editor.ground_at(p, at.z).map_or(at.z, |g| g.position.z);
+                        camera.project(p.extend(z + 0.05)).map(|ndc| tools::to_screen(rect, ndc))
+                    })
+                    .collect();
+                for w in points.windows(2) {
+                    if let [Some(a), Some(b)] = w {
+                        painter.line_segment([*a, *b], Stroke::new(width, colour));
+                    }
+                }
+            }
         }
         tools.paint_gizmo(ui, rect);
     }

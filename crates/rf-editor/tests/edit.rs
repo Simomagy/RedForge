@@ -1025,3 +1025,116 @@ fn prop_collision_cut_and_baked() {
     let none = ed.batch_collision().unwrap();
     assert!(none.files.is_empty(), "{:?}", none.files.iter().map(|f| &f.0).collect::<Vec<_>>());
 }
+
+/// The grass brush near Valentine: erasing the disc of the in-game test
+/// (#41) in a stroke, painting a street patch into a new ymap, filling up to
+/// the density and no more, a patch further off growing the batch's box
+/// with the first patch kept where it was, nothing on a boardwalk.
+#[test]
+fn grass_brush_erases_and_paints() {
+    use rf_editor::grass::GrassBrush;
+    use rf_world::batch::{batch_list, instance_list, instance_transform};
+    let Some(mut ed) = editor() else { return };
+    let started = Instant::now();
+    let types = ed.grass_archetypes().to_vec();
+    eprintln!("{} grass archetypes in {:?}", types.len(), started.elapsed());
+    let med = rf_formats::hash::joaat("rdr_grass_med_aa");
+    assert!(types.iter().any(|(h, _)| *h == med));
+
+    // Erasing: everything in 7 m at full strength, in one step.
+    let erase_at = Vec3::new(-414.0, 746.0, 113.4);
+    settle(&mut ed, erase_at.to_array());
+    let near = |ed: &Editor, at: Vec3, r: f32| {
+        ed.world
+            .visible_batches()
+            .iter()
+            .filter(|v| v.batch.grass)
+            .map(|v| {
+                (0..v.batch.len())
+                    .filter(|&i| {
+                        let m = v.batch.transform(i);
+                        glam::Vec2::new(m[12], m[13]).distance(at.truncate()) < r
+                    })
+                    .count()
+            })
+            .sum::<usize>()
+    };
+    let before = near(&ed, erase_at, 6.5);
+    assert!(before > 100, "{before}");
+    let brush = GrassBrush { radius: 7.0, strength: 1.0, falloff: 0.0, ..Default::default() };
+    let gone = ed.erase_grass(erase_at, &brush, 1).unwrap() + ed.erase_grass(erase_at, &brush, 2).unwrap();
+    assert!(gone >= before, "{gone} < {before}");
+    ed.end_stroke("Erase grass");
+    ed.world.update(erase_at.to_array(), 12.0);
+    assert_eq!(near(&ed, erase_at, 6.5), 0);
+    assert_eq!(ed.undo_labels().last(), Some("Erase grass"));
+    ed.undo();
+    ed.world.update(erase_at.to_array(), 12.0);
+    assert_eq!(near(&ed, erase_at, 6.5), before);
+
+    // Painting on Valentine's main street, into a new ymap.
+    let street = Vec3::new(-330.0, 790.0, 116.0);
+    settle(&mut ed, street.to_array());
+    ed.new_map("rf_test_grass").unwrap();
+    let target = rf_formats::hash::joaat("rf_test_grass");
+    let brush =
+        GrassBrush { radius: 3.0, strength: 1.0, falloff: 0.0, density: 3.0, types: vec![med], terrain_only: true };
+    let made = ed.paint_grass(street, &brush, 7).unwrap();
+    ed.end_stroke("Paint grass");
+    let wanted = (std::f32::consts::PI * 9.0 * 3.0) as usize;
+    // Some points fall on the boardwalk's edge, and some of the game's grass is there.
+    assert!(made > wanted / 2 && made <= wanted + 1, "{made} of {wanted}");
+    let placed = |ed: &Editor| -> Vec<Vec3> {
+        let root = &ed.map(target).unwrap().root;
+        let batch = batch_list(root, true).unwrap()[0].as_ref().unwrap();
+        instance_list(batch)
+            .unwrap()
+            .iter()
+            .flatten()
+            .map(|i| {
+                let m = instance_transform(batch, true, i);
+                Vec3::new(m[12], m[13], m[14])
+            })
+            .collect()
+    };
+    let first = placed(&ed);
+    assert_eq!(first.len(), made);
+    // The world draws it.
+    ed.world.update(street.to_array(), 12.0);
+    let shown: Vec<usize> = ed
+        .world
+        .visible_batches()
+        .iter()
+        .filter(|v| v.key.0 == target && v.batch.grass)
+        .map(|v| v.batch.len())
+        .collect();
+    assert_eq!(shown, [made], "the painted batch in view");
+    // Every instance in a cell of its grid: what's drawn is by cell.
+    let v = ed.world.visible_batches().iter().find(|v| v.key.0 == target && v.batch.grass).unwrap();
+    let in_cells: u32 = v.batch.cells.iter().map(|c| c.end - c.start).sum();
+    eprintln!("{} cells, {in_cells} instances in them, box {:?}", v.batch.cells.len(), v.batch.bounds);
+    assert_eq!(in_cells as usize, made, "instances in the grid's cells");
+    // On the ground: the street is at about 116 m there.
+    assert!(first.iter().all(|p| p.truncate().distance(street.truncate()) <= 3.01 && (p.z - 116.0).abs() < 1.5));
+    // Filled up already: another dab adds next to nothing.
+    let again = ed.paint_grass(street, &brush, 8).unwrap();
+    ed.end_stroke("Paint grass");
+    assert!(again < made / 10, "{again} more");
+    // Further off: the batch's box grows, and the first patch stays put.
+    let off = Vec3::new(-300.0, 789.0, 117.0);
+    let more = ed.paint_grass(off, &brush, 9).unwrap();
+    ed.end_stroke("Paint grass");
+    assert!(more > 0);
+    let now = placed(&ed);
+    for (a, b) in first.iter().zip(&now) {
+        assert!(a.distance(*b) < 0.01, "{a} moved to {b}");
+    }
+    // A boardwalk, with only the ground's materials: none.
+    let boardwalk = ed.ground_at(glam::Vec2::new(-330.0, 801.0), 118.0).unwrap();
+    eprintln!("at the boardwalk: {boardwalk:?}");
+    if !boardwalk.terrain {
+        let none = ed.paint_grass(boardwalk.position, &GrassBrush { radius: 0.5, ..brush.clone() }, 10).unwrap();
+        assert_eq!(none, 0);
+    }
+    eprintln!("painted {made}, then {again}, then {more}; in {:?}", started.elapsed());
+}

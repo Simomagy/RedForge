@@ -33,10 +33,27 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
   Bushes, saplings and small rocks, which the game doesn't bake, are left as
   they are. The export says what it cut and baked.
 
+- **Grass brush** (B, in the map's toolbar): drag on the ground to paint
+  grass, or to erase it (Erase, or Shift). Erasing takes the grass under the
+  brush out of every ymap around (the game's grass ymaps it touches join the
+  project); painting fills it up to a density with the types chosen (the
+  commonest around to start with; any of the game's 181 grass, weed and
+  flower types), into the ymap chosen in Place in, on the ground the
+  collision has there, leaning with it, at random sizes and turns, and only
+  on the ground's own materials (not on boardwalks, floors or roofs) unless
+  told otherwise. Size, strength, falloff and density are in Properties, [
+  and ] change the size; the brush shows on the ground, and each stroke is
+  one undo step.
+
 ### Changed
 - An edited game zone (0 to 182) in a project no longer stops the export
   from baking ambient mask volumes for the project's own interiors: only a
   zone numbered after the game's does.
+
+### Fixed
+- A ymap with only instanced trees or grass (no entities) placed or painted
+  far from where it had them didn't show them there: its streaming box now
+  takes in its batches.
 
 ## [2.9.3] - 2026-11-30
 
