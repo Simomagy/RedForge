@@ -140,13 +140,53 @@ navmeshes, occlude models (but through its mesh editor) or scenario points.
 - **Operations**, cheapest first:
   1. Polygon flags and attributes (switched off for peds, audio, water…):
      nothing to rebuild. Done, with blocking by cutting edges.
-  2. Moving vertices inside the cell: the box's Z, every vertex and link
-     quantised again, the polygons' boxes and centroids, the quadtree; border
-     vertices stay; the slope flags go stale.
+  2. Moving vertices inside the cell. Done (2.11, "Moving vertices" below).
   3. Adding or deleting polygons: adjacency, every id, the neighbours' links.
      Adding at the end and "deleting" by switching off avoids renumbering.
   4. Special links.
   5. Making navmeshes from the collisions: a navmesh builder. Out of reach.
+
+### Moving vertices (2.11)
+
+`rf-editor/src/navverts.rs`: vertices keep their indices and the lists their
+layout, so polygon indices (the neighbours' links, undo, Unblock) stay valid.
+Measured on 85 of the game's navmeshes (430,000 polygons, 552,000 vertices):
+
+- **Vertices** are shared: no two of a navmesh are at the same place. The
+  rest of the cell only sees the polygons around one.
+- **Convex**: seen from above, counter-clockwise; a corner is never more than
+  10 cm inside its neighbours' line, and over 1 cm in 0.04% of them. A move is
+  cut short where a polygon would go past 5 cm (or past what it has), shrink
+  to nothing, or leave the cell. 10-14% of the vertices are on a straight side
+  of some polygon: those go along it and up or down, hardly across. (Splitting
+  the polygon, #13, is the way around.)
+- **Fixed**: the vertices on the cell's sides and all those of the border
+  polygons (`ZeroAreaStitchPolyDLC`; 10% of their corners are off the side).
+- **`u30a` is the normal**: the nearest of 256 directions on a spiral over the
+  upper half of a sphere, direction `k` at `z = 1 - k/255` and `k` golden
+  angles (137.5°) around. In 66% of the polygons it's the one nearest the
+  normal of their corners, in 20% the second.
+- **`Small`** is an area under 2 m² (on the slope, not from above): all but
+  0.05%. **`SteepSlope`** isn't only the slope: 25% of the polygons of 40-45°
+  have it, 73% of those of 45-50°. It's set when a polygon goes over 45°,
+  cleared when it goes under 42°, and kept otherwise. `u2cc` (1 on most of the
+  steep ones and some others) isn't understood, and stays.
+- **Special links**: 98% of their ends are on their polygon, seen from above.
+  An end goes up and down with it, and sideways only when it would be out of
+  it. The next cells' links into this one (~60 a cell) have their ends
+  quantised in *this* cell's box: when the box grows in height they're all
+  written again, so those cells join the project.
+- **Free space around corners** changes by as much as the distance to the
+  nearest open edge did, so untouched corners keep the game's.
+- **The quadtree** is made again by the builder's rules (the game's splits
+  differ; the generated navmeshes tested in game have the same).
+- **On the ground**: the game's vertices are on the static collision to the
+  millimetre, and under the crates and barrels standing there: models shorter
+  than 3 m don't count as ground where there's other.
+
+Offline (`navmesh_vertices_moved_and_dropped`): Valentine's street 60 m up and
+back, its links and the next cells' with it, 30 ms; raised a metre and put on
+the ground, half the vertices within 1 mm of the game's.
 
 ## Navmesh generation (2.8)
 

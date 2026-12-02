@@ -31,6 +31,7 @@ pub mod lod;
 pub mod lodlights;
 pub mod navgen;
 pub mod navmesh;
+pub mod navverts;
 pub mod occlusion;
 pub mod pausemap;
 pub mod placement;
@@ -53,6 +54,7 @@ pub use rf_world::{EntityId, World};
 
 pub use crate::amvzone::{AmvRef, ZoneDoc};
 pub use crate::navmesh::{NavmeshDoc, PolyRef};
+pub use crate::navverts::VertexRef;
 pub use crate::occlusion::{OccluderId, OccluderKind};
 pub use crate::placement::Placement;
 pub use crate::project::Project;
@@ -203,6 +205,8 @@ pub struct Editor {
     stroke: HashMap<DocKey, Option<Root>>,
     /// The static collision read for the brush, by square.
     ground: HashMap<(i32, i32), Arc<grass::GroundTile>>,
+    /// The collisions read for making navmesh and putting it on the ground.
+    collision: std::sync::Mutex<navgen::collision::Cache>,
     materials: std::sync::OnceLock<rf_game::materials::Materials>,
     /// The grass batches' and prop batches' archetypes, by name.
     batch_types: std::sync::OnceLock<[Vec<(u32, String)>; 2]>,
@@ -257,6 +261,7 @@ impl Editor {
             amv_zones: HashMap::new(),
             stroke: HashMap::new(),
             ground: HashMap::new(),
+            collision: Default::default(),
             materials: std::sync::OnceLock::new(),
             batch_types: std::sync::OnceLock::new(),
             selection: Vec::new(),
@@ -313,6 +318,7 @@ impl Editor {
         };
         if !Arc::ptr_eq(&data, &self.data) {
             self.ground.clear();
+            *self.collision.lock().unwrap() = Default::default();
             self.data = data.clone();
             self.world.set_data(data);
             self.data_changed = true;

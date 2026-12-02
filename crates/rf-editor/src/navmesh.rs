@@ -25,7 +25,7 @@ use std::sync::Arc;
 use rf_formats::formats::ynv::{self, Navmesh, NavmeshEdge, NavmeshPolygon, NavmeshSpecialLink, poly_flags};
 use rf_formats::rpf8::FileRef;
 
-use crate::{DocKey, Editor, Project, Root, autosave};
+use crate::{DocKey, Editor, Project, Root, autosave, navverts};
 
 /// The polygon an edge has across it when it has none.
 pub const NO_POLYGON: u32 = 0x7FFF;
@@ -106,13 +106,13 @@ fn same_layout(a: &Navmesh, b: &Navmesh) -> bool {
 }
 
 /// The index in `adj_area_ids` of the navmesh itself.
-fn own_area(nm: &Navmesh) -> Option<u32> {
+pub(crate) fn own_area(nm: &Navmesh) -> Option<u32> {
     let n = (nm.adj_area_ids_count as usize).min(32);
     nm.adj_area_ids[..n].iter().position(|&a| a == nm.area_id).map(|i| i as u32)
 }
 
 /// The polygon of the same navmesh across an edge, if there's one.
-fn across(e: &NavmeshEdge, own: Option<u32>) -> Option<u32> {
+pub(crate) fn across(e: &NavmeshEdge, own: Option<u32>) -> Option<u32> {
     (Some(e.area_id1()) == own && e.poly_id1() != NO_POLYGON).then(|| e.poly_id1())
 }
 
@@ -516,16 +516,15 @@ impl Editor {
 
     /// A polygon of an open navmesh, as it is now.
     pub fn navmesh_polygon(&self, r: PolyRef) -> Option<NavmeshPolygon> {
-        let polys = self.navmeshes.get(&r.navmesh)?.root.polygons.as_ref()?;
-        polys.all_items()?.get(r.index as usize).copied()
+        self.navmeshes.get(&r.navmesh)?.root.polygons.as_ref()?.get(r.index as usize).copied()
     }
 
     /// A polygon's corners now, in the world.
     pub fn navmesh_polygon_corners(&self, r: PolyRef) -> Option<Vec<glam::Vec3>> {
         let nm = &self.navmeshes.get(&r.navmesh)?.root;
-        let (v, i) = (nm.vertex_positions()?, nm.indices()?);
-        let p = nm.polygons.as_ref()?.all_items()?.get(r.index as usize).copied()?;
-        Some((0..p.index_count() as usize).map(|k| glam::Vec3::from(p.vertex(k, &v, &i))).collect())
+        let p = nm.polygons.as_ref()?.get(r.index as usize)?;
+        let corners = p.index_id as usize..(p.index_id + p.index_count()) as usize;
+        corners.map(|k| navverts::position(nm, *nm.indices.as_ref()?.get(k)? as u32)).collect()
     }
 
     /// How many polygons an open navmesh has.

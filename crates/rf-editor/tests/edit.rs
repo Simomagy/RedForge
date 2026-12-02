@@ -511,6 +511,196 @@ fn navmesh_block_save_and_unblock() {
     assert!(ed.has_unsaved());
 }
 
+/// Vertices of Valentine's navmesh moved: the polygons, links (the next
+/// cells' too) and box follow, the cell's sides stay, nothing folds, and they
+/// go back on the ground.
+#[test]
+fn navmesh_vertices_moved_and_dropped() {
+    use rf_editor::navverts::{VertexRef, fixed_vertices};
+    use rf_editor::{PolyRef, navgen::cell_of};
+    use rf_formats::formats::ynv::{Navmesh, poly_flags};
+    let Some(mut ed) = editor() else { return };
+    settle(&mut ed, [-281.0, 793.0, 119.0]);
+    let name = rf_formats::hash::joaat("navmesh[312][333]");
+    let game = ed.open_navmesh(name).unwrap().root.clone();
+    let corners = |nm: &Navmesh, i: usize| -> Vec<Vec3> {
+        let (v, x, p) = (nm.vertex_positions().unwrap(), nm.indices().unwrap(), nm.polygons().unwrap());
+        (0..p[i].index_count() as usize).map(|k| Vec3::from(p[i].vertex(k, &v, &x))).collect()
+    };
+    let old = game.vertex_positions().unwrap();
+    let polys = game.polygons().unwrap();
+    let stretch: Vec<PolyRef> = (0..polys.len())
+        .filter(|&i| {
+            let c = corners(&game, i);
+            let m = c.iter().sum::<Vec3>() / c.len() as f32;
+            c.len() >= 3 && (-286.0..=-276.0).contains(&m.x) && (786.0..=800.0).contains(&m.y)
+        })
+        .map(|i| PolyRef { navmesh: name, index: i as u32 })
+        .collect();
+    assert_eq!(stretch.len(), 126);
+
+    // The sides' vertices stay, whatever's asked.
+    let fixed = fixed_vertices(&game);
+    let side = fixed.iter().position(|f| *f).unwrap() as u32;
+    assert!((50..2000).contains(&fixed.iter().filter(|f| **f).count()));
+    let r = VertexRef { navmesh: name, index: side };
+    let done = ed.move_vertices("Move", &[(r, Vec3::from(old[side as usize]) + Vec3::Z)]).unwrap();
+    assert_eq!((done.vertices, done.fixed), (0, 1));
+    assert!(Arc::ptr_eq(&ed.navmesh(name).unwrap().root, &game) && ed.undo().is_none());
+
+    // The special links' ends on this navmesh, its own and the next cells',
+    // by the polygon they're on.
+    let (cell, _) = cell_of(glam::Vec2::new(-281.0, 793.0));
+    let around: Vec<u32> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |y| (x, y)))
+        .map(|(x, y)| rf_formats::hash::joaat(&format!("navmesh[{}][{}]", (cell.0 + x) * 3, (cell.1 + y) * 3)))
+        .collect();
+    let ends = |ed: &mut Editor| -> Vec<(u32, u16, Vec3)> {
+        let (area, min, size) = {
+            let nm = &ed.navmesh(name).unwrap().root;
+            (nm.area_id, nm.aabb_min, nm.extents3())
+        };
+        let mut out = Vec::new();
+        for &n in &around {
+            let Ok(doc) = ed.open_navmesh(n) else { continue };
+            for l in doc.root.special_links.iter().flatten() {
+                for (a, p, at) in [(l.area_id1, l.poly_id1, l.position1), (l.area_id2, l.poly_id2, l.position2)] {
+                    if a as u32 == area {
+                        out.push((n, p, Vec3::from(at.to_vec3(min, size))));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let links = ends(&mut ed);
+    let foreign = links.iter().filter(|l| l.0 != name).count();
+    assert!(foreign > 10 && links.len() > foreign + 500, "{foreign} of {}", links.len());
+
+    // The stretch 60 m up, over the navmesh's box: its polygons and the links
+    // on them go along, all the rest stays, on a finer check than a step of
+    // the new box.
+    let vertices = ed.navmesh_vertices_of(&stretch);
+    assert_eq!(ed.navmesh_polygons_of(&vertices).iter().filter(|p| stretch.contains(p)).count(), 126);
+    let up: Vec<(VertexRef, Vec3)> =
+        vertices.iter().map(|v| (*v, Vec3::from(old[v.index as usize]) + Vec3::Z * 60.0)).collect();
+    let start = Instant::now();
+    let done = ed.move_vertices("Move", &up).unwrap();
+    println!("{} vertices, {} links moved in {:?}", done.vertices, done.links, start.elapsed());
+    assert_eq!((done.vertices, done.fixed, done.stopped), (vertices.len(), 0, false));
+    let nm = ed.navmesh(name).unwrap().root.clone();
+    assert!(nm.aabb_max[2] > game.aabb_max[2] && nm.aabb_min[2] == game.aabb_min[2]);
+    assert_eq!((nm.indices(), nm.polygons().unwrap().len()), (game.indices(), polys.len()));
+    let set: std::collections::HashSet<u32> = vertices.iter().map(|v| v.index).collect();
+    for (i, (a, b)) in old.iter().zip(nm.vertex_positions().unwrap()).enumerate() {
+        let want = Vec3::from(*a) + if set.contains(&(i as u32)) { Vec3::Z * 60.0 } else { Vec3::ZERO };
+        assert!(want.distance(Vec3::from(b)) < 0.004, "{i}: {want} {b:?}");
+    }
+    let inside: std::collections::HashSet<u32> = stretch.iter().map(|p| p.index).collect();
+    let now = ends(&mut ed);
+    assert_eq!(now.len(), links.len());
+    let touched = |i: u32| {
+        let p = &polys[i as usize];
+        let x = game.indices().unwrap();
+        (p.index_id..p.index_id + p.index_count()).any(|k| set.contains(&(x[k as usize] as u32)))
+    };
+    let mut went = 0;
+    for (a, b) in links.iter().zip(&now) {
+        assert_eq!((a.0, a.1), (b.0, b.1));
+        let by = b.2 - a.2;
+        if inside.contains(&(a.1 as u32)) {
+            assert!((by - Vec3::Z * 60.0).length() < 0.01, "{a:?} {b:?}");
+            went += 1;
+        } else if !touched(a.1 as u32) {
+            assert!(by.length() < 0.004, "{a:?} {b:?}");
+        }
+    }
+    assert!(went > 10, "{went}");
+    // The attributes of the shape: the same for the ones moved whole.
+    let mut recoded = 0;
+    for (i, (a, b)) in polys.iter().zip(nm.polygons().unwrap()).enumerate() {
+        if inside.contains(&(i as u32)) {
+            assert_eq!(a.flags(), b.flags());
+            // Small ones turn a little, quantised in the new box.
+            recoded += (a.u30a() != b.u30a()) as usize;
+            assert!((b.cell_aabb.min()[2] - a.cell_aabb.min()[2] - 60.0).abs() < 0.51);
+        } else if !touched(i as u32) {
+            assert_eq!(*a, b);
+        }
+    }
+    assert!(recoded < 4, "{recoded}");
+    // The ones around its rim stand up now.
+    let steep =
+        |nm: &Navmesh| nm.polygons().unwrap().iter().filter(|p| p.flags() & poly_flags::STEEP_SLOPE != 0).count();
+    assert!(steep(&nm) > steep(&game) + 10);
+    assert!(ed.undo().is_some());
+    assert!(Arc::ptr_eq(&ed.navmesh(name).unwrap().root, &game));
+    assert_eq!(ends(&mut ed), links);
+
+    // One vertex of the street far to a side: it stops, and the polygons
+    // around it are still convex.
+    let one = *vertices
+        .iter()
+        .find(|v| {
+            let p = Vec3::from(old[v.index as usize]);
+            (-283.0..-279.0).contains(&p.x) && (791.0..795.0).contains(&p.y)
+        })
+        .unwrap();
+    let from = Vec3::from(old[one.index as usize]);
+    let done = ed.move_vertices("Move", &[(one, from + Vec3::new(30.0, 0.0, 0.0))]).unwrap();
+    assert!(done.stopped);
+    let nm = ed.navmesh(name).unwrap().root.clone();
+    let (x, p) = (nm.indices().unwrap(), nm.polygons().unwrap());
+    for (i, p) in p.iter().enumerate().filter(|(_, p)| p.index_count() >= 3) {
+        if !(p.index_id..p.index_id + p.index_count()).any(|k| x[k as usize] as u32 == one.index) {
+            continue;
+        }
+        let c: Vec<glam::Vec2> = corners(&nm, i).iter().map(|c| c.truncate()).collect();
+        let n = c.len();
+        for k in 0..n {
+            let (a, b, d) = (c[(k + n - 1) % n], c[k], c[(k + 1) % n]);
+            let out = (d - a).perp_dot(b - a) / (d - a).length();
+            assert!(out < 0.06, "polygon {i} corner {k}: {out}");
+        }
+    }
+    ed.undo();
+
+    // A metre up, and back on the ground: near where the game has them.
+    let up: Vec<(VertexRef, Vec3)> =
+        vertices.iter().map(|v| (*v, Vec3::from(old[v.index as usize]) + Vec3::Z)).collect();
+    ed.move_vertices("Move", &up).unwrap();
+    let start = Instant::now();
+    let (done, without) = ed.drop_vertices(&vertices).unwrap();
+    println!("{} vertices dropped in {:?}, {without} without ground", done.vertices, start.elapsed());
+    assert_eq!((done.vertices, without), (vertices.len(), 0));
+    let start = Instant::now();
+    ed.on_collision(&[from]);
+    println!("one more on the collision in {:?}", start.elapsed());
+    let nm = ed.navmesh(name).unwrap().root.clone();
+    let mut off: Vec<f32> = vertices
+        .iter()
+        .map(|v| nm.vertex_positions().unwrap()[v.index as usize][2] - old[v.index as usize][2])
+        .collect();
+    off.sort_by(f32::total_cmp);
+    println!(
+        "heights against the game's: {:?}",
+        [0, off.len() / 10, off.len() / 2, off.len() * 9 / 10, off.len() - 1].map(|i| off[i])
+    );
+    assert!(off[off.len() / 2].abs() < 0.01 && off[off.len() / 10] > -0.2 && off[off.len() * 9 / 10] < 0.01, "{off:?}");
+
+    // Saved and read again, it's the same.
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("nav.rfproj");
+    ed.new_project(&proj).unwrap();
+    assert!(ed.save_all().unwrap().is_empty());
+    let bytes = std::fs::read(dir.path().join("navmesh[312][333].ynv")).unwrap();
+    let read = rf_formats::formats::ynv::read(&bytes).unwrap();
+    assert_eq!(read.vertices.unwrap().all_items(), nm.vertices.as_ref().unwrap().all_items());
+    assert_eq!(read.polygons.unwrap().all_items(), nm.polygons());
+    assert_eq!(read.special_links, nm.special_links);
+    assert_eq!((read.aabb_min, read.aabb_max), (nm.aabb_min, nm.aabb_max));
+}
+
 /// A box of Valentine's main street made again from its collision: still
 /// walkable across, joined both ways, about as much ground, and undone.
 #[test]

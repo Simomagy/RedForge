@@ -77,7 +77,7 @@ const MAX_CORNERS: usize = 10;
 /// How far apart two corners' heights may be and still join.
 const JOIN_HEIGHT: f32 = 0.75;
 /// The edges' free space is in these steps (see the study in #6).
-const SPACE_STEP: f32 = 0.24;
+pub(crate) const SPACE_STEP: f32 = 0.24;
 /// How near a cell's side a corner counts as on it (the game's are within
 /// 3 mm, quantised).
 const BORDER_NEAR: f32 = 0.01;
@@ -354,7 +354,7 @@ fn polygon_under(polys: &[Poly], p: Vec3) -> Option<usize> {
 
 /// `centroid_x` and `centroid_y` as the game has them: where the corners'
 /// middle is in the polygon's box (in half metres), in 256ths.
-fn centroid(p: &NavmeshPolygon, corners: &[Vec3]) -> (u8, u8) {
+pub(crate) fn centroid(p: &NavmeshPolygon, corners: &[Vec3]) -> (u8, u8) {
     let c = corners.iter().sum::<Vec3>() / corners.len().max(1) as f32;
     let (min, max) = (p.cell_aabb.min(), p.cell_aabb.max());
     let f = |v: f32, lo: f32, hi: f32| (((v - lo) / (hi - lo).max(1e-6)) * 256.0).floor().clamp(0.0, 255.0) as u8;

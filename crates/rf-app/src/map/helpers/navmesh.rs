@@ -13,7 +13,8 @@
 //! it changes. Polygons are what's hovered and selected: the GPU pick finds the
 //! mesh and the point under the mouse, [`Navmesh::polygon_at`] the polygon
 //! there. The selected polygons and the hovered one are drawn over their
-//! navmesh, outlined.
+//! navmesh, outlined. Vertices are found on the CPU alone, by where they are
+//! in the view ([`Navmesh::vertex_at`]).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -45,6 +46,9 @@ pub mod group {
     pub const LINES: u32 = 4;
     /// Lines from its selected polygons to those across their edges.
     pub const NEIGHBOURS: u32 = 5;
+    /// A vertex, what's hovered and selected when vertices are; `index` is
+    /// the vertex's. No part draws it: the map view does.
+    pub const VERTEX: u32 = 6;
 }
 
 /// What's drawn over the navmeshes, as bits (`Tools::navmesh_overlays`).
@@ -68,6 +72,11 @@ const STITCH_COLOUR: [u8; 4] = [40, 220, 255, 255];
 const LINK_COLOUR: [u8; 4] = [255, 215, 0, 255];
 const NEIGHBOUR_COLOUR: [u8; 4] = [80, 255, 120, 255];
 
+/// The key of a navmesh's vertex.
+pub fn vertex_key(navmesh: u32, index: u32) -> HelperKey {
+    HelperKey { mode: Mode::Navmesh, source: navmesh, group: group::VERTEX, index }
+}
+
 /// The key of a navmesh's polygon.
 pub fn polygon_key(navmesh: u32, index: u32) -> HelperKey {
     HelperKey { mode: Mode::Navmesh, source: navmesh, group: group::POLYGON, index }
@@ -84,6 +93,8 @@ const SWITCHED_OFF: [u8; 4] = [225, 30, 200, 255];
 
 /// `StreamNavmeshesRange`.
 const RANGE: f32 = 200.0;
+/// How far vertices are found (further, they're too near each other).
+const VERTEX_RANGE: f32 = 80.0;
 
 /// `RDR2Map.NavGrid`: cells of 150 m from (-15900, -15900), 215 by 215.
 const GRID_CELL: f32 = 150.0;
@@ -345,6 +356,8 @@ pub struct Flat {
     links: Vec<(Option<Vec3>, Option<Vec3>)>,
     /// Each polygon's middle (its corners' average).
     centres: Vec<Vec3>,
+    /// The vertices that can't be moved (the cell's sides).
+    fixed: Vec<bool>,
 }
 
 impl Flat {
@@ -378,6 +391,7 @@ impl Flat {
             own,
             links: links.collect(),
             centres: Vec::new(),
+            fixed: rf_editor::navverts::fixed_vertices(nm),
         };
         flat.centres =
             flat.polygons.iter().map(|p| flat.corners(p).sum::<Vec3>() / p.index_count().max(1) as f32).collect();
@@ -497,6 +511,48 @@ impl Flat {
         best.map(|(_, i)| i)
     }
 
+    /// The vertex nearest `at` in the view (normalised device coordinates),
+    /// within `reach` of it, and how far it is there and from the eye;
+    /// those behind what the mouse points at (`depth` from the eye) don't
+    /// count.
+    fn vertex_at(
+        &self,
+        view: &rf_render::CameraView,
+        at: Vec2,
+        reach: Vec2,
+        depth: Option<f32>,
+        range: f32,
+    ) -> Option<(f32, f32, u32)> {
+        let behind = depth.map_or(range, |d| (d * 1.05 + 1.0).min(range));
+        let mut best: Option<(f32, f32, u32)> = None;
+        for (i, v) in self.vertices.iter().enumerate() {
+            let p = Vec3::from(*v);
+            let far = p.distance(view.eye);
+            if far > behind {
+                continue;
+            }
+            let Some(q) = view.project(p) else { continue };
+            let off = ((q - at) / reach).length();
+            if off <= 1.0 && best.is_none_or(|(o, ..)| off < o) {
+                best = Some((off, far, i as u32));
+            }
+        }
+        best
+    }
+
+    /// The vertices the camera sees in a box of the view, within `range` of
+    /// the eye.
+    fn vertices_in(&self, view: &rf_render::CameraView, min: Vec2, max: Vec2, range: f32) -> Vec<u32> {
+        let inside = |v: Vec2| v.x >= min.x && v.x <= max.x && v.y >= min.y && v.y <= max.y;
+        (0..self.vertices.len())
+            .filter(|&i| {
+                let p = Vec3::from(self.vertices[i]);
+                p.distance(view.eye) <= range && view.project(p).is_some_and(inside)
+            })
+            .map(|i| i as u32)
+            .collect()
+    }
+
     /// A mesh of some polygons, a little over them.
     fn overlay(&self, polygons: &[u32]) -> (Vec<HelperVertex>, Vec<u32>) {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -529,10 +585,26 @@ fn height_in_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     (u >= E && v >= E && u + v <= 1.0 - E).then_some(a.z + u * (b.z - a.z) + v * (c.z - a.z))
 }
 
-/// What a navmesh is drawn from: the editor's document (its data's address),
-/// or its file (0); the flag "colour by flag" shows; and the overlays made
-/// with its meshes.
-type Built = (usize, Option<u64>, u8);
+/// What a navmesh is drawn from: the editor's document, or its file (`None`);
+/// the flag "colour by flag" shows; and the overlays made with its meshes.
+#[derive(Clone)]
+struct Built {
+    /// Kept, so that another's data can't be at the same address.
+    doc: Option<Arc<ynv::Navmesh>>,
+    highlight: Option<u64>,
+    overlays: u8,
+}
+
+impl PartialEq for Built {
+    fn eq(&self, o: &Self) -> bool {
+        let same = match (&self.doc, &o.doc) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same && (self.highlight, self.overlays) == (o.highlight, o.overlays)
+    }
+}
 
 /// Where a navmesh to draw is.
 enum Data {
@@ -580,7 +652,7 @@ fn load(game: &Game, job: &Job) -> (Meshes, Option<Arc<Flat>>) {
     let Some(flat) = Flat::new(&nm) else { return (Vec::new(), None) };
     let navmesh = fields(&nm);
     let (mut triangles, mut lines) = (0, 0);
-    let mut meshes: Meshes = meshes(&flat.vertices, &flat.indices, &flat.polygons, job.built.1)
+    let mut meshes: Meshes = meshes(&flat.vertices, &flat.indices, &flat.polygons, job.built.highlight)
         .into_iter()
         .map(|chunk| {
             // The meshes after the first as `ShapeBuilder` names them, the
@@ -604,7 +676,7 @@ fn load(game: &Game, job: &Job) -> (Meshes, Option<Arc<Flat>>) {
             (chunk, info, group::MESH)
         })
         .collect();
-    for chunk in flat.lines(job.built.2) {
+    for chunk in flat.lines(job.built.overlays) {
         let info = PartInfo { type_name: "Navmesh lines".into(), owner: job.owner.clone(), ..Default::default() };
         meshes.push((chunk, info, group::LINES));
     }
@@ -630,7 +702,8 @@ impl Loader {
                     // The queue goes with the loader: the workers stop.
                     let Ok(job) = queue.lock().unwrap().recv() else { return };
                     let (meshes, flat) = load(&game, &job);
-                    let loaded = Loaded { version: job.version, hash: job.hash, built: job.built, meshes, flat };
+                    let loaded =
+                        Loaded { version: job.version, hash: job.hash, built: job.built.clone(), meshes, flat };
                     if done.send(loaded).is_err() {
                         return;
                     }
@@ -694,7 +767,7 @@ impl Navmesh {
                 continue;
             }
             let Some(entry) = self.files.get_mut(&loaded.hash) else { continue };
-            if entry.pending == Some(loaded.built) {
+            if entry.pending.as_ref() == Some(&loaded.built) {
                 entry.pending = None;
             }
             entry.built = Some(loaded.built);
@@ -712,12 +785,14 @@ impl Navmesh {
         for cell in cells(c.eye) {
             let name = file_name(cell);
             let hash = joaat(&name);
-            let doc = c
-                .navmesh_preview
-                .and_then(|m| m.navmesh(hash).cloned())
+            // Dragged, a new one comes every frame: each is made when the
+            // last is done, however many went by.
+            let moving = c.navmesh_moving.iter().find(|(n, _)| *n == hash).map(|(_, nm)| nm.clone());
+            let dragged = moving.is_some();
+            let doc = moving
+                .or_else(|| c.navmesh_preview.and_then(|m| m.navmesh(hash).cloned()))
                 .or_else(|| c.editor.navmesh(hash).map(|d| d.root.clone()));
-            let doc_at = doc.as_ref().map_or(0, |d| Arc::as_ptr(d) as usize);
-            let want: Built = (doc_at, c.highlight, c.overlays & overlay::WITH_MESHES);
+            let want = Built { doc: doc.clone(), highlight: c.highlight, overlays: c.overlays & overlay::WITH_MESHES };
             let entry = self.files.entry(hash).or_insert_with(|| Entry {
                 state: State::Loading,
                 flat: None,
@@ -728,7 +803,8 @@ impl Navmesh {
                 last_used: now,
             });
             entry.last_used = now;
-            if entry.built != Some(want) && entry.pending != Some(want) {
+            let busy = entry.pending.as_ref().is_some_and(|p| dragged || *p == want);
+            if entry.built.as_ref() != Some(&want) && !busy {
                 let data = match doc {
                     Some(nm) => Some(Data::Doc(nm)),
                     None => data.stream_entry("ynv", hash).map(Data::File),
@@ -738,7 +814,7 @@ impl Navmesh {
                         if let Data::File(f) = &data {
                             entry.owner = c.game.fs.name(*f);
                         }
-                        let job = Job { version, hash, data, built: want, owner: entry.owner.clone() };
+                        let job = Job { version, hash, data, built: want.clone(), owner: entry.owner.clone() };
                         let _ = loader.jobs.send(job);
                         entry.pending = Some(want);
                     }
@@ -823,6 +899,65 @@ impl Navmesh {
             out.extend(flat.polygons_in(view, min, max, RANGE).into_iter().map(|i| polygon_key(hash, i)));
         }
         out
+    }
+
+    /// The vertex nearest `at` in the view (normalised device coordinates),
+    /// within `reach` of it and not behind what's there (`depth` from the
+    /// eye).
+    pub fn vertex_at(
+        &self,
+        view: &rf_render::CameraView,
+        at: Vec2,
+        reach: Vec2,
+        depth: Option<f32>,
+    ) -> Option<HelperKey> {
+        let found = self.files.iter().filter_map(|(&hash, e)| {
+            let (off, far, i) = e.flat.as_ref()?.vertex_at(view, at, reach, depth, VERTEX_RANGE)?;
+            Some((off, far, vertex_key(hash, i)))
+        });
+        // The nearest to the mouse; on two cells' side, the same place twice.
+        found.min_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap()).map(|(.., k)| k)
+    }
+
+    /// The vertices the camera sees in a box of the view, in the navmeshes
+    /// loaded around it.
+    pub fn vertices_in(&self, view: &rf_render::CameraView, min: Vec2, max: Vec2) -> Vec<HelperKey> {
+        let mut out = Vec::new();
+        for (&hash, e) in &self.files {
+            let Some(flat) = &e.flat else { continue };
+            out.extend(flat.vertices_in(view, min, max, VERTEX_RANGE).into_iter().map(|i| vertex_key(hash, i)));
+        }
+        out
+    }
+
+    /// Where a vertex is drawn, and whether it's one that can't be moved.
+    pub fn vertex(&self, key: HelperKey) -> Option<(Vec3, bool)> {
+        let flat = self.files.get(&key.source)?.flat.as_ref()?;
+        let i = key.index as usize;
+        Some((Vec3::from(*flat.vertices.get(i)?), flat.fixed.get(i).copied().unwrap_or(false)))
+    }
+
+    /// The vertices within `reach` of a point: where each is, and whether
+    /// it's one that can't be moved.
+    pub fn vertices_near(&self, point: Vec3, reach: f32) -> Vec<(Vec3, bool)> {
+        let mut out = Vec::new();
+        for flat in self.files.values().filter_map(|e| e.flat.as_ref()) {
+            let near = flat.vertices.iter().zip(&flat.fixed).map(|(v, f)| (Vec3::from(*v), *f));
+            out.extend(near.filter(|(p, _)| p.distance_squared(point) < reach * reach));
+        }
+        out
+    }
+
+    /// The hover label and Properties' fields of a vertex's key.
+    pub fn vertex_info(&self, key: HelperKey) -> Option<PartInfo> {
+        let (p, fixed) = self.vertex(key)?;
+        let side = if fixed { " (on the cell's side: it stays)" } else { "" };
+        Some(PartInfo {
+            type_name: "Vertex".into(),
+            name: format!("vertex {}{side}", key.index),
+            owner: self.files.get(&key.source)?.owner.clone(),
+            fields: vec![("Position".into(), v3(p.to_array()))],
+        })
     }
 
     /// The hover label and Properties' fields of a polygon's key.
@@ -979,8 +1114,16 @@ mod tests {
         let mut edges = vec![edge(0x7FFF); 8];
         edges[1] = edge(1);
         edges[7] = edge(0);
-        let mut flat =
-            Flat { vertices, indices, polygons, edges, own: Some(0), links: Vec::new(), centres: Vec::new() };
+        let mut flat = Flat {
+            fixed: vec![false; vertices.len()],
+            vertices,
+            indices,
+            polygons,
+            edges,
+            own: Some(0),
+            links: Vec::new(),
+            centres: Vec::new(),
+        };
         flat.centres = flat.polygons.iter().map(|p| flat.corners(p).sum::<Vec3>() / 4.0).collect();
         assert_eq!(flat.polygon_at(Vec3::new(0.3, 0.7, 0.0)), Some(0));
         assert_eq!(flat.polygon_at(Vec3::new(1.5, 0.2, 1.0)), Some(1));
@@ -1007,6 +1150,19 @@ mod tests {
         assert_eq!(flat.polygons_in(&view, c0 - d, c0 + d, 100.0), [0]);
         assert_eq!(flat.polygons_in(&view, Vec2::splat(-1.0), Vec2::splat(1.0), 100.0), [0, 1]);
         assert!(flat.polygons_in(&view, Vec2::splat(-1.0), Vec2::splat(1.0), 5.0).is_empty());
+
+        // The vertex near a point of the view: the second square's corner
+        // (5) is a metre nearer than what's under the mouse, and hides
+        // nothing; the first's (1) is behind when the mouse is on the second.
+        let near = |p: Vec3, depth: Option<f32>| {
+            let at = view.project(p).unwrap() + Vec2::splat(0.004);
+            flat.vertex_at(&view, at, Vec2::splat(0.02), depth, 80.0).map(|(.., i)| i)
+        };
+        assert_eq!(near(Vec3::new(2.0, 0.0, 1.0), Some(10.0)), Some(5));
+        assert_eq!(near(Vec3::new(0.0, 0.0, 0.0), Some(10.0)), Some(0));
+        assert_eq!(near(Vec3::new(0.0, 0.0, 0.0), Some(7.0)), None);
+        assert_eq!(near(Vec3::new(0.5, 0.5, 0.0), None), None);
+        assert_eq!(flat.vertices_in(&view, Vec2::splat(-1.0), Vec2::splat(1.0), 80.0).len(), 8);
     }
 
     #[test]

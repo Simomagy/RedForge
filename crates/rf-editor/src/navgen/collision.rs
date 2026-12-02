@@ -137,6 +137,52 @@ pub fn triangles(root: &Bounds, place: Mat4, area: WorldBox, out: &mut Vec<Trian
     add(root, place, false, area, out);
 }
 
+/// Collisions read and kept, so that asking again nearby doesn't read them
+/// again. Dropped when they're too many, or the game data changes.
+#[derive(Default)]
+pub struct Cache {
+    files: std::collections::HashMap<FileRef, Option<std::sync::Arc<Bounds>>>,
+    models: std::collections::HashMap<u32, Option<std::sync::Arc<Bounds>>>,
+}
+
+impl Cache {
+    const FILES: usize = 64;
+    const MODELS: usize = 2000;
+
+    /// A placed ybn's triangles in `area`.
+    pub fn file(&mut self, fs: &Rpf8FileSystem, p: Placed, area: WorldBox, out: &mut Vec<Triangle>) {
+        if self.files.len() > Self::FILES && !self.files.contains_key(&p.file) {
+            self.files.clear();
+        }
+        let root = self.files.entry(p.file).or_insert_with(|| {
+            match fs.extract_loose(p.file).map_err(rf_formats::Error::from).and_then(|d| ybn::read(&d)) {
+                Ok(root) => Some(std::sync::Arc::new(root)),
+                Err(e) => {
+                    log::warn!("{}: {e}", fs.path(p.file));
+                    None
+                }
+            }
+        });
+        if let Some(root) = root {
+            triangles(root, p.place.unwrap_or(Mat4::IDENTITY), area, out);
+        }
+    }
+
+    /// [`model_bounds`], kept.
+    pub fn model(
+        &mut self,
+        fs: &Rpf8FileSystem,
+        hashes: &rf_formats::hash::HashIndex,
+        data: &GameData,
+        archetype: u32,
+    ) -> Option<std::sync::Arc<Bounds>> {
+        if self.models.len() > Self::MODELS && !self.models.contains_key(&archetype) {
+            self.models.clear();
+        }
+        model_bounds(fs, hashes, data, archetype, &mut self.models)
+    }
+}
+
 /// Reads a placed ybn's triangles in `area`.
 pub fn read_triangles(fs: &Rpf8FileSystem, p: Placed, area: WorldBox, out: &mut Vec<Triangle>) {
     match fs.extract_loose(p.file).map_err(rf_formats::Error::from).and_then(|d| ybn::read(&d)) {

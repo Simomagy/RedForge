@@ -1,16 +1,16 @@
 //! The editor's side of making navmesh: a box of a navmesh cell made again
 //! from the collision under it, as one undo step.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
 use rf_formats::formats::ynv::{Navmesh, NavmeshPolygon, NavmeshVertex, poly_flags};
 use rf_formats::hash::joaat;
 
+use super::Settings;
 use super::collision::{self, FLAG_STAIRS, Triangle};
 use super::stitch::{self, NewPolygon, Region, Stitched};
-use super::{Settings, signed_area};
+use crate::navverts::{SMALL_AREA, STEEP, degrees, normal_code, shape};
 use crate::{DocKey, Editor, Root};
 
 /// The navmesh grid: cells of 150 m from (-15900, -15900).
@@ -22,10 +22,6 @@ const GRID_SPLIT: f32 = 4.0;
 /// A box's side this near a cell's side goes to it (no slivers of the old
 /// navmesh between them).
 const CELL_MARGIN: f32 = 1.5;
-/// Polygons smaller than this are `Small` (as every one of the game's is).
-const SMALL_AREA: f32 = 2.0;
-/// Steeper polygons are `SteepSlope` (the game's have a median of 47°).
-const STEEP: f32 = 45.0;
 /// The Recast area of stairs (others are 1), so that they stay polygons of
 /// their own.
 const STAIRS_AREA: u8 = 2;
@@ -33,6 +29,10 @@ const STAIRS_AREA: u8 = 2;
 /// game's are (80-99% of these have it, and they are 73-85% of those that
 /// do, in Valentine, Tumbleweed and Rhodes).
 const DOOR_REACH: f32 = 0.25;
+
+/// Models shorter than this both ways are things standing on the ground, not
+/// what's walked on.
+const THING: f32 = 3.0;
 
 /// The flags a generated polygon takes from the game's polygon under it:
 /// those about what's there, which collision doesn't say.
@@ -228,7 +228,7 @@ impl Doorway {
 }
 
 /// Walkable triangles by 2 m squares, for the ground's height.
-struct Ground<'a> {
+pub(crate) struct Ground<'a> {
     triangles: &'a [Triangle],
     min: Vec2,
     w: usize,
@@ -238,7 +238,7 @@ struct Ground<'a> {
 impl<'a> Ground<'a> {
     const SIZE: f32 = 2.0;
 
-    fn new(triangles: &'a [Triangle], min: Vec2, max: Vec2, slope_cos: f32) -> Self {
+    pub(crate) fn new(triangles: &'a [Triangle], min: Vec2, max: Vec2, slope_cos: f32) -> Self {
         let w = ((max.x - min.x) / Self::SIZE).ceil() as usize + 1;
         let h = ((max.y - min.y) / Self::SIZE).ceil() as usize + 1;
         let mut cells = vec![Vec::new(); w * h];
@@ -266,7 +266,7 @@ impl<'a> Ground<'a> {
 
     /// The ground nearest `p`'s height under or over it (within `reach`), and
     /// the triangle it's on.
-    fn at(&self, p: Vec3, reach: f32) -> Option<(f32, &Triangle)> {
+    pub(crate) fn at(&self, p: Vec3, reach: f32) -> Option<(f32, &Triangle)> {
         let mut best: Option<(f32, &Triangle)> = None;
         for t in self.near(p.truncate()) {
             if let Some(z) = height_in(t, p.truncate())
@@ -292,20 +292,6 @@ fn height_in(t: &Triangle, at: Vec2) -> Option<f32> {
     (u >= E && v >= E && u + v <= 1.0 - E).then_some(a.z + u * (b.z - a.z) + v * (c.z - a.z))
 }
 
-/// A polygon's slope from the horizontal, in degrees.
-fn slope(c: &[Vec3]) -> f32 {
-    // Newell's normal, from the first corner (far from the origin, sums of
-    // coordinates are imprecise).
-    let Some(&o) = c.first() else { return 0.0 };
-    let mut n = Vec3::ZERO;
-    for i in 0..c.len() {
-        let (a, b) = (c[i] - o, c[(i + 1) % c.len()] - o);
-        n += Vec3::new((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y));
-    }
-    let n = n.normalize_or(Vec3::Z);
-    n.z.abs().clamp(0.0, 1.0).acos().to_degrees()
-}
-
 /// Whether an archetype opens (doors and gates): its collision isn't a wall.
 fn opens(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -316,6 +302,14 @@ impl Editor {
     /// The collision triangles in a box: the world's static bounds, the
     /// interiors' and the entities' models' (doors and gates left out).
     pub fn collision_in(&self, area: collision::WorldBox) -> Vec<Triangle> {
+        let (mut out, small) = self.ground_and_things(area);
+        out.extend(small);
+        out
+    }
+
+    /// The collision triangles in a box, and apart those of the models under
+    /// [`THING`] long: crates and barrels rather than floors and stairs.
+    pub(crate) fn ground_and_things(&self, area: collision::WorldBox) -> (Vec<Triangle>, Vec<Triangle>) {
         let data = self.data.clone();
         let interiors: Vec<(u32, Mat4)> = self
             .world
@@ -323,7 +317,7 @@ impl Editor {
             .iter()
             .flat_map(|(_, h)| h.interiors.iter().map(|i| (i.archetype, Mat4::from_cols_array(&i.transform))))
             .collect();
-        let mut out = Vec::new();
+        let (mut out, mut things) = (Vec::new(), Vec::new());
         let files = collision::files_in(&data, area, &interiors);
         log::debug!(
             "navgen: {} interiors around ({:?}), {} ybns",
@@ -334,12 +328,12 @@ impl Editor {
                 .collect::<Vec<_>>(),
             files.len()
         );
+        let mut cache = self.collision.lock().unwrap();
         for f in files {
             let before = out.len();
-            collision::read_triangles(&self.fs, f, area, &mut out);
+            cache.file(&self.fs, f, area, &mut out);
             log::debug!("navgen: {} {} triangles", self.fs.path(f.file), out.len() - before);
         }
-        let mut cache = HashMap::new();
         for e in self.world.visible() {
             let place = Mat4::from_cols_array(&e.transform);
             let p = place.w_axis.truncate();
@@ -347,15 +341,17 @@ impl Editor {
             if !near || opens(&self.hashes.name(e.archetype)) {
                 continue;
             }
-            if let Some(b) = collision::model_bounds(&self.fs, &self.hashes, &data, e.archetype, &mut cache) {
-                let before = out.len();
-                collision::triangles(&b, place, area, &mut out);
-                if out.len() > before {
-                    log::debug!("navgen: {} {} triangles", self.hashes.name(e.archetype), out.len() - before);
+            if let Some(b) = cache.model(&self.fs, &self.hashes, &data, e.archetype) {
+                let size = Vec3::from(b.box_max) - Vec3::from(b.box_min);
+                let into = if size.x.max(size.y) < THING { &mut things } else { &mut out };
+                let before = into.len();
+                collision::triangles(&b, place, area, into);
+                if into.len() > before {
+                    log::debug!("navgen: {} {} triangles", self.hashes.name(e.archetype), into.len() - before);
                 }
             }
         }
-        out
+        (out, things)
     }
 
     /// Makes the navmesh in a box again from the collision under it (see
@@ -592,17 +588,18 @@ fn attributes(
         flags = old.flags() & INHERITED;
         p.set_audio_properties(old.audio_properties());
         p.set_water_depth(old.water_depth());
-        p.set_u30a(old.u30a());
     }
     let stairs =
         area == STAIRS_AREA || ground.at(centre, 1.0).is_some_and(|(_, t)| t.material.data2.flags() & FLAG_STAIRS != 0);
     if stairs {
         flags |= poly_flags::STAIRS;
     }
-    if signed_area(corners) < SMALL_AREA {
+    let (area, normal) = shape(corners);
+    p.set_u30a(normal_code(normal));
+    if area < SMALL_AREA {
         flags |= poly_flags::SMALL;
     }
-    if flags & poly_flags::STAIRS == 0 && slope(corners) > STEEP {
+    if flags & poly_flags::STAIRS == 0 && degrees(normal) > STEEP {
         flags |= poly_flags::STEEP_SLOPE;
     }
     if rooms.iter().any(|(lo, hi)| centre.cmpge(*lo).all() && centre.cmple(*hi).all()) {
@@ -627,11 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn slopes() {
-        let flat = [Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0)];
-        assert!(slope(&flat) < 0.01);
-        let steep = [Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0), Vec3::new(1.0, 1.0, 1.0), Vec3::new(0.0, 1.0, 0.0)];
-        assert!((slope(&steep) - 45.0).abs() < 0.01);
+    fn doors_and_gates() {
         assert!(opens("p_door_val_bank02x") && opens("P_GATE01X") && !opens("p_fencewood01x"));
     }
 

@@ -577,6 +577,23 @@ impl<T: Pod> NavmeshList<T> {
         (!items.is_empty()).then_some(items)
     }
 
+    /// The item at `index` of the whole list (across its parts).
+    pub fn get(&self, index: usize) -> Option<&T> {
+        let mut index = index;
+        for items in self.list_parts.iter().flatten().filter_map(|p| p.items.as_deref()) {
+            if index < items.len() {
+                return items.get(index);
+            }
+            index -= items.len();
+        }
+        None
+    }
+
+    /// The items of all the parts, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.list_parts.iter().flatten().filter_map(|p| p.items.as_deref()).flatten()
+    }
+
     /// The item at `index` of the whole list (across its parts), to change in
     /// place: the list keeps its parts as read.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {

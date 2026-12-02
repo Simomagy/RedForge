@@ -113,6 +113,9 @@ impl Properties {
                 Some(t) if !crate::navmesh_props::selected(t).is_empty() => {
                     crate::navmesh_props::ui(ui, editor, t, &mut self.error);
                 }
+                Some(t) if !crate::navmesh_props::selected_vertices(t).is_empty() => {
+                    crate::navmesh_props::vertices_ui(ui, editor, t, &mut self.error);
+                }
                 Some(t) if !t.selected_amv().is_empty() => {
                     self.amv.ui(ui, editor, t, &mut self.error);
                 }
@@ -121,8 +124,7 @@ impl Properties {
                     self.occluder_ui(ui, editor, t);
                 }
                 Some(t) if t.mode == crate::map::helpers::Mode::Navmesh => {
-                    ui.label(RichText::new("Click a navmesh polygon to select it.").weak());
-                    crate::navmesh_props::view_ui(ui, t);
+                    crate::navmesh_props::nothing_ui(ui, editor, t);
                 }
                 _ => self.selection_ui(ui, editor),
             }

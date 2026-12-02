@@ -82,7 +82,8 @@ impl Mode {
             Mode::Light => "Select the entities' lights",
             Mode::Physics => "The collisions: the world's and the entities'",
             Mode::Navmesh => {
-                "The navigation meshes: select polygons to edit their flags, or Block them so that no path goes in or out"
+                "The navigation meshes: select polygons to edit their flags, or Block them so that no path goes in or \
+                 out; move them, or their vertices (N), with the gizmo"
             }
             Mode::Skeleton => "The skeletons of the entities that have one",
             Mode::Occlusion => {
@@ -181,6 +182,8 @@ pub struct Collect<'a> {
     /// Navmesh made but not applied: drawn in place of the navmeshes it
     /// changes.
     pub navmesh_preview: Option<&'a rf_editor::navgen::MadeNavmesh>,
+    /// The navmeshes whose vertices are dragged, as they'd be now.
+    pub navmesh_moving: &'a [(u32, Arc<rf_formats::formats::ynv::Navmesh>)],
     /// The selected and hovered helpers, for the modes that draw them.
     pub selected: &'a [HelperKey],
     pub hover: Option<HelperKey>,
@@ -242,11 +245,47 @@ impl Helpers {
         self.navmesh.polygons_in(view, min, max)
     }
 
+    /// The navmesh vertex nearest a point of the view (normalised device
+    /// coordinates), within `reach` of it and not behind what the mouse
+    /// points at (`depth` from the eye).
+    pub fn navmesh_vertex(
+        &self,
+        view: &rf_render::CameraView,
+        at: glam::Vec2,
+        reach: glam::Vec2,
+        depth: Option<f32>,
+    ) -> Option<HelperKey> {
+        self.navmesh.vertex_at(view, at, reach, depth)
+    }
+
+    /// The navmesh vertices the camera sees in a box of the view.
+    pub fn navmesh_vertices_in(
+        &self,
+        view: &rf_render::CameraView,
+        min: glam::Vec2,
+        max: glam::Vec2,
+    ) -> Vec<HelperKey> {
+        self.navmesh.vertices_in(view, min, max)
+    }
+
+    /// Where a navmesh vertex is drawn, and whether it's one that stays.
+    pub fn navmesh_vertex_place(&self, key: HelperKey) -> Option<(Vec3, bool)> {
+        (key.mode == Mode::Navmesh && key.group == navmesh::group::VERTEX).then(|| self.navmesh.vertex(key))?
+    }
+
+    /// The navmesh vertices around a point, each with whether it stays.
+    pub fn navmesh_vertices_near(&self, point: Vec3, reach: f32) -> Vec<(Vec3, bool)> {
+        self.navmesh.vertices_near(point, reach)
+    }
+
     /// What Properties and the hover label show of a helper: its part's, or a
-    /// navmesh polygon's.
+    /// navmesh polygon's or vertex's.
     pub fn info(&self, key: HelperKey) -> Option<Arc<PartInfo>> {
         if key.mode == Mode::Navmesh && key.group == navmesh::group::POLYGON {
             return self.navmesh.polygon_info(key).map(Arc::new);
+        }
+        if key.mode == Mode::Navmesh && key.group == navmesh::group::VERTEX {
+            return self.navmesh.vertex_info(key).map(Arc::new);
         }
         self.parts.iter().find(|p| p.key == key).map(|p| p.info.clone())
     }

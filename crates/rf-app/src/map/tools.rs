@@ -13,9 +13,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Pos2, Rect, Stroke};
 use glam::{Mat4, Quat, Vec2, Vec3};
-use rf_editor::{AmvRef, Editor, EntityId, OccluderId, OccluderKind, Placement, occlusion};
+use rf_editor::navverts::{Moved, Reach};
+use rf_editor::{AmvRef, Editor, EntityId, OccluderId, OccluderKind, Placement, PolyRef, VertexRef, occlusion};
+use rf_formats::formats::ynv;
 use rf_render::{CameraView, PickRequest};
 
+use super::helpers::navmesh::{group, polygon_key, vertex_key};
 use super::helpers::{HelperKey, HelperPart, Mode};
 use transform_gizmo_egui::math::Transform;
 use transform_gizmo_egui::{Gizmo, GizmoConfig, GizmoInteraction, GizmoMode, GizmoOrientation};
@@ -67,6 +70,15 @@ pub struct Tools {
     pub navmesh_overlays: u8,
     /// Where a box selection of navmesh polygons started (Ctrl+drag).
     pub navmesh_box: Option<egui::Pos2>,
+    /// "Navmesh" mode hovers and selects vertices rather than polygons.
+    pub navmesh_vertices: bool,
+    /// Moved vertices stay on the collision under them.
+    pub navmesh_ground: bool,
+    /// The navmeshes whose vertices are dragged, as they'd be now.
+    pub navmesh_moving: Vec<(u32, Arc<ynv::Navmesh>)>,
+    /// The vertex whose position is being dragged in Properties, and where
+    /// to.
+    pub navmesh_number: Option<(VertexRef, Vec3)>,
     /// What navmesh is made from collisions for.
     pub navgen: rf_editor::navgen::Settings,
     /// Navmesh made from collisions, shown in place of the navmeshes it
@@ -144,12 +156,14 @@ impl Toast {
 }
 
 /// What the gizmo, the arrows and Delete work on: an entity, in "Occlusion"
-/// mode an occluder of a ymap, in "Ambient Mask Volume" mode a zone's item.
+/// mode an occluder of a ymap, in "Ambient Mask Volume" mode a zone's item,
+/// in "Navmesh" mode a vertex (which only moves).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     Entity(EntityId),
     Occluder(OccluderId),
     Amv(AmvRef),
+    Vertex(VertexRef),
 }
 
 /// The zone item a helper of "Ambient Mask Volume" mode is.
@@ -185,6 +199,10 @@ pub fn occluder_key(id: OccluderId) -> HelperKey {
 struct Drag {
     start: Vec<(Item, Placement)>,
     now: Vec<(Item, Placement)>,
+    /// Where the mouse has it: navmesh vertices may not get there.
+    wanted: Vec<(Item, Placement)>,
+    /// How far navmesh vertices can go.
+    reach: Option<Reach>,
     /// Copies are dragged (Shift at the start): their duplicate is a step
     /// already, which the move joins.
     copy: bool,
@@ -226,6 +244,11 @@ impl Default for Tools {
             // REDFORGE_NAVMESH_OVERLAYS=<bits> starts with those shown (for testing).
             navmesh_overlays: std::env::var("REDFORGE_NAVMESH_OVERLAYS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             navmesh_box: None,
+            // REDFORGE_NAVMESH_VERTICES starts selecting vertices (for testing).
+            navmesh_vertices: std::env::var_os("REDFORGE_NAVMESH_VERTICES").is_some(),
+            navmesh_ground: false,
+            navmesh_moving: Vec::new(),
+            navmesh_number: None,
             navgen: Default::default(),
             navmesh_preview: None,
             selected_parts: Vec::new(),
@@ -267,6 +290,76 @@ impl Tools {
             self.helper_selection.clear();
             self.selected_parts.clear();
             self.helper_preview.clear();
+            self.navmesh_moving.clear();
+        }
+    }
+
+    /// Selects navmesh vertices rather than polygons, or polygons again: the
+    /// selection becomes its vertices, or the polygons all of whose corners
+    /// are selected.
+    pub fn select_vertices(&mut self, editor: &Editor, vertices: bool) {
+        if vertices == self.navmesh_vertices {
+            return;
+        }
+        let selected = self.selected_vertices(editor);
+        self.navmesh_vertices = vertices;
+        self.hover_helper = None;
+        self.helper_selection = if vertices {
+            selected.into_iter().map(|v| vertex_key(v.navmesh, v.index)).collect()
+        } else {
+            editor.navmesh_polygons_of(&selected).into_iter().map(|p| polygon_key(p.navmesh, p.index)).collect()
+        };
+    }
+
+    /// The selected navmesh vertices: the selected polygons' too ("Navmesh"
+    /// mode).
+    pub fn selected_vertices(&self, editor: &Editor) -> Vec<VertexRef> {
+        if self.mode != Mode::Navmesh {
+            return Vec::new();
+        }
+        let of = |g: u32| self.helper_selection.iter().filter(move |k| k.group == g);
+        let polys: Vec<PolyRef> = of(group::POLYGON).map(|k| PolyRef { navmesh: k.source, index: k.index }).collect();
+        let mut out = editor.navmesh_vertices_of(&polys);
+        out.extend(of(group::VERTEX).map(|k| VertexRef { navmesh: k.source, index: k.index }));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Moves navmesh vertices (one step), and says so when they couldn't go
+    /// all the way.
+    pub fn move_vertices(&mut self, editor: &mut Editor, label: &str, moves: &[(VertexRef, Vec3)]) {
+        self.navmesh_moving.clear();
+        match editor.move_vertices(label, moves) {
+            Ok(Moved { stopped: true, .. }) => self.say(STOPPED),
+            Ok(_) => {}
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Puts the selected navmesh vertices on the collision under them (End).
+    pub fn drop_vertices(&mut self, editor: &mut Editor) {
+        self.finish_drag(editor);
+        let vertices = self.selected_vertices(editor);
+        if vertices.is_empty() {
+            self.say("Select navmesh polygons or vertices to put on the ground first");
+            return;
+        }
+        match editor.drop_vertices(&vertices) {
+            Ok((m, without)) => {
+                let mut text = match m.vertices {
+                    0 => "On the ground already".to_owned(),
+                    n => format!("Put {} on the ground", vertices_text(n)),
+                };
+                if without > 0 {
+                    text += &format!("; {} with none within 5 m", vertices_text(without));
+                }
+                if m.fixed > 0 {
+                    text += &format!("; {} on the cell's sides left", vertices_text(m.fixed));
+                }
+                self.say(text);
+            }
+            Err(e) => self.fail(e),
         }
     }
 
@@ -288,8 +381,18 @@ impl Tools {
 
     /// What the gizmo and the arrows move, and where each is: the selected
     /// occluders in "Occlusion" mode, the zone items in "Ambient Mask Volume"
-    /// mode, else the selected entities.
+    /// mode, the vertices that can be moved in "Navmesh" mode, else the
+    /// selected entities.
     fn items(&self, editor: &mut Editor) -> Vec<(Item, Placement)> {
+        if self.mode == Mode::Navmesh {
+            // Made from collisions and shown, not there yet.
+            if self.navmesh_preview.is_some() {
+                return Vec::new();
+            }
+            let at = |p| Placement { position: p, orientation: Quat::IDENTITY, scale: Vec3::ONE };
+            let vertices = editor.movable_vertices(&self.selected_vertices(editor));
+            return vertices.into_iter().map(|(v, p)| (Item::Vertex(v), at(p))).collect();
+        }
         let volumes = self.selected_amv();
         if !volumes.is_empty() {
             return volumes
@@ -321,14 +424,17 @@ impl Tools {
     /// Shows what's dragged where it is now, without a step.
     fn preview(&mut self, editor: &mut Editor, start: &[(Item, Placement)], now: &[(Item, Placement)]) {
         let mut entities = Vec::new();
+        let mut vertices = Vec::new();
         self.helper_preview.clear();
         for ((item, to), (_, from)) in now.iter().zip(start) {
             match item {
                 Item::Entity(id) => entities.push((*id, *to)),
                 Item::Occluder(id) => self.helper_preview.push((occluder_key(*id), occlusion::change(from, to))),
                 Item::Amv(r) => self.helper_preview.push((amv_key(*r), occlusion::change(from, to))),
+                Item::Vertex(v) => vertices.push((*v, to.position)),
             }
         }
+        self.navmesh_moving = editor.preview_vertices(&vertices);
         editor.preview(&entities);
     }
 
@@ -337,12 +443,17 @@ impl Tools {
         let mut entities = Vec::new();
         let mut occluders = Vec::new();
         let mut volumes = Vec::new();
+        let mut vertices = Vec::new();
         for ((item, to), (_, from)) in now.iter().zip(start) {
             match item {
                 Item::Entity(id) => entities.push((*id, *to)),
                 Item::Occluder(id) => occluders.push((*id, *from, *to)),
                 Item::Amv(r) => volumes.push((*r, *to)),
+                Item::Vertex(v) => vertices.push((*v, to.position)),
             }
+        }
+        if !vertices.is_empty() {
+            self.move_vertices(editor, &format!("{label} navmesh"), &vertices);
         }
         if !volumes.is_empty() {
             let label = format!("{label} volume{}", if volumes.len() == 1 { "" } else { "s" });
@@ -371,7 +482,8 @@ impl Tools {
             self.selected_occluders().iter().map(|id| editor.occluder_count(id.map, id.kind)).collect();
         counts.extend(self.selected_amv().iter().map(|r| editor.amv_zone(r.zone).map_or(0, |z| z.len())));
         if self.mode == Mode::Navmesh {
-            counts.extend(self.helper_selection.iter().map(|k| editor.navmesh_polygon_count(k.source)));
+            let count = |k: &HelperKey| (editor.navmesh_polygon_count(k.source), editor.navmesh_vertex_count(k.source));
+            counts.extend(self.helper_selection.iter().map(count).flat_map(|(p, v)| [p, v]));
         }
         counts
     }
@@ -379,6 +491,7 @@ impl Tools {
     /// Drops the occluder selection when undo or redo changed what it's of.
     fn after_history(&mut self, editor: &Editor, before: Vec<usize>) {
         self.helper_preview.clear();
+        self.navmesh_moving.clear();
         if before != self.occluder_counts(editor) {
             self.helper_selection.clear();
             self.selected_parts.clear();
@@ -692,6 +805,11 @@ impl Tools {
         self.drag.is_some()
     }
 
+    /// Whether the mouse's drag is the gizmo's.
+    pub fn has_gizmo(&self) -> bool {
+        self.drag.is_some() || (self.gizmo_shown && self.gizmo_press)
+    }
+
     /// Whether a hover pick waits on the GPU (a frame more brings it).
     pub fn picking(&self) -> bool {
         self.pending.is_some()
@@ -721,10 +839,15 @@ impl Tools {
             }
         };
         let mut current = match &self.drag {
-            Some(d) => d.now.clone(),
+            Some(d) => d.wanted.clone(),
             None => self.items(editor),
         };
         if current.is_empty() {
+            return false;
+        }
+        // Vertices have no size, and one alone nothing to turn.
+        let points = matches!(current[0].0, Item::Vertex(_));
+        if points && (self.tool == Tool::Scale || (self.tool == Tool::Rotate && current.len() == 1)) {
             return false;
         }
         // A box occluder only turns about Z, and so does a zone's item (the
@@ -831,9 +954,13 @@ impl Tools {
                             }
                         }
                     }
-                    self.drag = Some(Drag { start: current.clone(), now: current, copy, grab });
+                    let vertices: Vec<VertexRef> = current.iter().filter_map(|(i, _)| vertex_of(i)).collect();
+                    let reach = (!vertices.is_empty()).then(|| editor.vertices_reach(&vertices));
+                    let start = current.clone();
+                    self.drag = Some(Drag { start, now: current.clone(), wanted: current, reach, copy, grab });
                 }
                 let d = self.drag.as_mut().unwrap();
+                let last = std::mem::take(&mut d.now);
                 d.now = match d.grab {
                     Some(offset) => {
                         let from = d.start[0].1.position + offset;
@@ -858,6 +985,7 @@ impl Tools {
                                     (*item, Placement { orientation, ..p })
                                 }
                                 Item::Occluder(_) => (*item, p),
+                                Item::Vertex(_) => (*item, Placement { position: p.position, ..*start }),
                             }
                         })
                         .collect(),
@@ -873,9 +1001,24 @@ impl Tools {
                         p.position += fix;
                     }
                 }
+                d.wanted = d.now.clone();
+                // Vertices stop where a polygon would fold, and may follow
+                // the ground.
+                let mut stopped = false;
+                if let Some(reach) = &d.reach {
+                    stopped = hold(reach, &d.start, &mut d.now) < 1.0;
+                    if self.navmesh_ground {
+                        follow_ground(editor, &last, &mut d.now);
+                    }
+                }
                 let (start, now) = (d.start.clone(), d.now.clone());
                 self.preview(editor, &start, &now);
-                self.readout = readout(self.tool, &start[0].1, &now[0].1).map(|t| (t, real));
+                self.readout = match points && self.tool == Tool::Rotate {
+                    // Vertices don't turn themselves.
+                    true => None,
+                    false => readout(self.tool, &start[0].1, &now[0].1),
+                }
+                .map(|t| (if stopped { format!("{t}\n{STOPPED}") } else { t }, real));
             }
             None => {
                 self.finish_drag(editor);
@@ -893,6 +1036,7 @@ impl Tools {
             if d.copy {
                 editor.undo();
             }
+            self.navmesh_moving.clear();
             return;
         }
         let label = match self.tool {
@@ -939,8 +1083,11 @@ impl Tools {
             return;
         }
         let start = self.items(editor);
-        let moved: Vec<(Item, Placement)> =
+        let mut moved: Vec<(Item, Placement)> =
             start.iter().map(|(item, p)| (*item, Placement { position: p.position + by, ..*p })).collect();
+        if self.navmesh_ground && by.z == 0.0 && start.first().is_some_and(|(i, _)| vertex_of(i).is_some()) {
+            follow_ground(editor, &start, &mut moved);
+        }
         if !moved.is_empty() {
             self.commit(editor, "Nudge", &start, &moved);
         }
@@ -951,6 +1098,7 @@ impl Tools {
         let Some(d) = self.drag.take() else { return false };
         self.preview(editor, &d.start, &d.start);
         self.helper_preview.clear();
+        self.navmesh_moving.clear();
         if d.copy {
             editor.undo();
         }
@@ -984,8 +1132,9 @@ impl Tools {
         // How far the drag went, by the mouse.
         if let Some((text, at)) = &self.readout {
             let font = egui::FontId::monospace(13.0);
-            let at = *at + egui::vec2(18.0, -26.0);
             let galley = painter.layout_no_wrap(text.clone(), font, egui::Color32::WHITE);
+            let mut at = *at + egui::vec2(18.0, -10.0 - galley.size().y);
+            at.x = at.x.min(rect.right() - galley.size().x - 8.0);
             let back = Rect::from_min_size(at, galley.size()).expand(4.0);
             painter.rect_filled(back, 3.0, egui::Color32::from_black_alpha(170));
             painter.galley(at, galley, egui::Color32::WHITE);
@@ -1104,6 +1253,10 @@ impl Tools {
         if pressed(Key::V) {
             self.tool = Tool::Select;
         }
+        if pressed(Key::N) && self.mode == Mode::Navmesh && self.drag.is_none() {
+            self.select_vertices(editor, !self.navmesh_vertices);
+            self.say(if self.navmesh_vertices { "Selecting vertices" } else { "Selecting polygons" });
+        }
         if pressed(Key::Period) {
             self.local = !self.local;
         }
@@ -1116,6 +1269,44 @@ impl Tools {
                 self.selected_parts.clear();
                 self.helper_preview.clear();
             }
+        }
+    }
+}
+
+/// What's said of navmesh vertices that couldn't go all the way.
+const STOPPED: &str = "As far as the polygons around stay convex";
+
+fn vertex_of(item: &Item) -> Option<VertexRef> {
+    match item {
+        Item::Vertex(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn vertices_text(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "vertex" } else { "vertices" })
+}
+
+/// Holds navmesh vertices back where their polygons would fold; how much of
+/// the way they go.
+fn hold(reach: &Reach, start: &[(Item, Placement)], now: &mut [(Item, Placement)]) -> f32 {
+    let at = |l: &[(Item, Placement)]| l.iter().map(|(_, p)| p.position).collect::<Vec<Vec3>>();
+    let part = reach.part(&at(start), &at(now));
+    if part < 1.0 {
+        for ((_, to), (_, from)) in now.iter_mut().zip(start) {
+            to.position = from.position.lerp(to.position, part);
+        }
+    }
+    part
+}
+
+/// Puts navmesh vertices on the collision nearest the height they had last.
+fn follow_ground(editor: &Editor, last: &[(Item, Placement)], now: &mut [(Item, Placement)]) {
+    let points: Vec<Vec3> =
+        now.iter().zip(last).map(|((_, p), (_, l))| p.position.truncate().extend(l.position.z)).collect();
+    for ((_, p), found) in now.iter_mut().zip(editor.on_collision(&points)) {
+        if let Some(g) = found {
+            p.position = g;
         }
     }
 }

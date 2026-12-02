@@ -141,8 +141,8 @@ struct AutoShot {
 
 /// A frame's events each for `;`-separated steps at fractions of the
 /// window: `move:x,y`, `click:x,y`, `sclick:x,y` (with Shift),
-/// `drag:x,y>x,y` and `key:<name>`, with a pause after each (no double
-/// clicks).
+/// `drag:x,y>x,y`, `hold:x,y>x,y` (a drag not let go) and `key:<name>`, with
+/// a pause after each (no double clicks).
 fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<egui::Event>> {
     use egui::{Event, Modifiers, PointerButton};
     let at = |s: &str| -> Option<egui::Pos2> {
@@ -163,14 +163,16 @@ fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<eg
                 frames.push_back(vec![button(p, false, m)]);
                 frames.push_back(vec![Event::ModifiersChanged(Modifiers::NONE)]);
             }
-            "drag" if arg.split_once('>').is_some_and(|(a, b)| at(a).is_some() && at(b).is_some()) => {
+            "drag" | "hold" if arg.split_once('>').is_some_and(|(a, b)| at(a).is_some() && at(b).is_some()) => {
                 let (a, b) = arg.split_once('>').map(|(a, b)| (at(a).unwrap(), at(b).unwrap())).unwrap();
                 frames.push_back(vec![Event::PointerMoved(a)]);
                 frames.push_back(vec![button(a, true, Modifiers::NONE)]);
                 for k in 1..=8 {
                     frames.push_back(vec![Event::PointerMoved(a + (b - a) * (k as f32 / 8.0))]);
                 }
-                frames.push_back(vec![button(b, false, Modifiers::NONE)]);
+                if kind == "drag" {
+                    frames.push_back(vec![button(b, false, Modifiers::NONE)]);
+                }
             }
             "key" if egui::Key::from_name(arg).is_some() => {
                 let key = egui::Key::from_name(arg).unwrap();

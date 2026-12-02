@@ -423,6 +423,10 @@ impl MapView {
                 hit = (p.depth > 0.0)
                     .then(|| self.helpers.navmesh_polygon(k, view.unproject(glam::Vec2::ZERO, p.depth)))
                     .flatten();
+                if tools.navmesh_vertices {
+                    let anywhere = glam::Vec2::ONE;
+                    hit = self.helpers.navmesh_vertex(view, glam::Vec2::ZERO, anywhere, None);
+                }
                 if let Some(k) = hit {
                     let _ = editor.open_navmesh(k.source);
                 }
@@ -744,9 +748,10 @@ impl MapView {
         if let Some(ed) = editor.as_deref_mut()
             && std::mem::take(&mut tools.drop)
         {
-            match self.ground.drop_selection(&self.game, ed) {
-                Ok(done) => tools.say(done),
-                Err(e) => tools.fail(e),
+            if tools.mode == helpers::Mode::Navmesh {
+                tools.drop_vertices(ed);
+            } else {
+                self.drop_selection(ed, tools);
             }
         }
 
@@ -904,10 +909,13 @@ impl MapView {
                 world: &ed.world,
                 editor: ed,
                 navmesh_preview: tools.navmesh_preview.as_ref(),
+                navmesh_moving: &tools.navmesh_moving,
                 selected: &tools.helper_selection,
                 hover: tools.hover_helper,
                 highlight: tools.navmesh_highlight,
-                overlays: tools.navmesh_overlays,
+                // Vertices are seen where the edges meet.
+                overlays: tools.navmesh_overlays
+                    | if tools.navmesh_vertices { helpers::navmesh::overlay::EDGES } else { 0 },
                 eye: camera.eye,
                 entities: &visible_models,
             };
@@ -1126,6 +1134,59 @@ impl MapView {
         }
     }
 
+    /// End: the selected entities onto what's under them.
+    fn drop_selection(&mut self, editor: &mut Editor, tools: &mut Tools) {
+        match self.ground.drop_selection(&self.game, editor) {
+            Ok(done) => tools.say(done),
+            Err(e) => tools.fail(e),
+        }
+    }
+
+    /// The navmesh vertex under a point of the map's view, not behind what's
+    /// there (`depth` from the eye).
+    fn vertex_under(
+        &self,
+        camera: &rf_render::CameraView,
+        rect: egui::Rect,
+        at: egui::Pos2,
+        depth: Option<f32>,
+    ) -> Option<helpers::HelperKey> {
+        let reach = glam::Vec2::new(rect.width(), rect.height()).max(glam::Vec2::ONE).recip() * 2.0 * VERTEX_REACH;
+        self.helpers.navmesh_vertex(camera, tools::to_ndc(rect, at), reach, depth)
+    }
+
+    /// The navmesh's vertices, when they're what's selected: those around the
+    /// mouse, the selected ones and the hovered one. The ones that stay are
+    /// drawn hollow.
+    fn draw_vertices(&self, painter: &egui::Painter, camera: &rf_render::CameraView, rect: egui::Rect, tools: &Tools) {
+        let dot = |p: Vec3, fixed: bool, radius: f32, colour: egui::Color32| {
+            let Some(at) = camera.project(p).map(|n| tools::to_screen(rect, n)).filter(|p| rect.contains(*p)) else {
+                return;
+            };
+            if fixed {
+                painter.circle_stroke(at, radius, Stroke::new(1.5, colour));
+            } else {
+                painter.circle(at, radius, colour, Stroke::new(1.0, egui::Color32::from_black_alpha(160)));
+            }
+        };
+        let white = egui::Color32::from_gray(235);
+        if !tools.is_dragging()
+            && let Some(at) = tools.hover_point
+        {
+            for (p, fixed) in self.helpers.navmesh_vertices_near(at, 6.0) {
+                dot(p, fixed, 2.5, white);
+            }
+        }
+        for k in &tools.helper_selection {
+            if let Some((p, fixed)) = self.helpers.navmesh_vertex_place(*k) {
+                dot(p, fixed, 4.5, egui::Color32::from_rgb(255, 150, 40));
+            }
+        }
+        if let Some((p, fixed)) = tools.hover_helper.and_then(|k| self.helpers.navmesh_vertex_place(k)) {
+            dot(p, fixed, 5.5, white);
+        }
+    }
+
     /// Picking, the boxes of what's hovered and selected, and placing.
     #[allow(clippy::too_many_arguments)]
     fn edit_ui(
@@ -1141,8 +1202,13 @@ impl MapView {
         let targets = self.targets.as_ref().unwrap();
         let mouse = response.hover_pos().map(|p| (p, rect));
         tools.hover_pick(gpu, targets, &self.drawn, camera, mouse);
-        // A navmesh is hovered by polygon: the one under the point picked.
-        if let Some(k) = tools.hover_helper
+        // A navmesh is hovered by polygon (the one under the point picked), or
+        // by vertex: the one nearest the mouse, unless the gizmo has it.
+        if tools.mode == helpers::Mode::Navmesh && tools.navmesh_vertices {
+            let at = response.hover_pos().filter(|_| !tools.is_dragging());
+            let depth = tools.hover_point.map(|p| p.distance(camera.eye));
+            tools.hover_helper = at.and_then(|p| self.vertex_under(camera, rect, p, depth));
+        } else if let Some(k) = tools.hover_helper
             && k.mode == helpers::Mode::Navmesh
             && k.group != helpers::navmesh::group::POLYGON
         {
@@ -1153,6 +1219,7 @@ impl MapView {
         if tools.mode == helpers::Mode::Navmesh
             && command
             && !shift
+            && !tools.has_gizmo()
             && response.drag_started_by(egui::PointerButton::Primary)
         {
             tools.navmesh_box = response.interact_pointer_pos();
@@ -1163,7 +1230,10 @@ impl MapView {
             tools.navmesh_box = None;
             if let Some(end) = response.interact_pointer_pos().or(response.hover_pos()) {
                 let (a, b) = (tools::to_ndc(rect, start), tools::to_ndc(rect, end));
-                let found = self.helpers.navmesh_polygons_in(camera, a.min(b), a.max(b));
+                let found = match tools.navmesh_vertices {
+                    true => self.helpers.navmesh_vertices_in(camera, a.min(b), a.max(b)),
+                    false => self.helpers.navmesh_polygons_in(camera, a.min(b), a.max(b)),
+                };
                 let mut sources: Vec<u32> = found.iter().map(|k| k.source).collect();
                 sources.sort_unstable();
                 sources.dedup();
@@ -1182,6 +1252,7 @@ impl MapView {
         // Shift+drag paints the hovered polygons in (with Ctrl, out).
         if tools.mode == helpers::Mode::Navmesh
             && tools.navmesh_box.is_none()
+            && !tools.has_gizmo()
             && ui.input(|i| i.modifiers.shift)
             && response.dragged_by(egui::PointerButton::Primary)
             && let Some(k) = tools.hover_helper
@@ -1235,8 +1306,13 @@ impl MapView {
             } else if tools.tool == Tool::Place {
                 tools.tool = Tool::Select; // a right click leaves placing, as in the C#
             } else if tools.mode != helpers::Mode::Entity {
-                // The mode's helpers are what's selected; a navmesh's polygons.
-                let hit = pick.and_then(|p| {
+                // The mode's helpers are what's selected; a navmesh's polygons,
+                // or its vertices.
+                let depth = pick.filter(|p| p.depth > 0.0).map(|p| camera.unproject(ndc, p.depth).distance(camera.eye));
+                let vertices = tools.mode == helpers::Mode::Navmesh && tools.navmesh_vertices;
+                let vertex = if vertices { self.vertex_under(camera, rect, pos, depth) } else { None };
+                let hit = vertex.or_else(|| {
+                    let p = pick.filter(|_| !vertices)?;
                     let k = self.drawn.helper(p.id)?;
                     match k.mode {
                         helpers::Mode::Navmesh => {
@@ -1293,6 +1369,9 @@ impl MapView {
         }
 
         let painter = ui.painter().with_clip_rect(rect);
+        if tools.mode == helpers::Mode::Navmesh && tools.navmesh_vertices {
+            self.draw_vertices(&painter, camera, rect, tools);
+        }
         let now = response.hover_pos().or(response.interact_pointer_pos());
         if let (Some(start), Some(now)) = (tools.navmesh_box, now) {
             let r = egui::Rect::from_two_pos(start, now);
@@ -1380,6 +1459,9 @@ impl MapView {
         tools.paint_gizmo(ui, rect);
     }
 }
+
+/// How near the mouse a navmesh vertex is hovered and clicked, in points.
+const VERTEX_REACH: f32 = 14.0;
 
 /// The place tool's note by the mouse: the ymap or interior a click puts the
 /// object in, and a warning when the point is in the rooms of an interior

@@ -8,6 +8,30 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Navmesh vertices and polygons can be moved**, in the Navmesh selection
+  mode. **Vertices** in Properties (or N) selects single vertices instead of
+  polygons: the dots around the mouse, several with Ctrl+click or a Ctrl+drag
+  box. The gizmo (Q) moves them, or the selected polygons with all their
+  corners, and the arrows and Page Up / Down nudge them; E turns several
+  around their middle, and one vertex's position can be typed in Properties.
+  The polygons around stretch along, shown while you drag.
+  - **Put on the ground** (End) puts each on the collision nearest under or
+    over it: the ground, the buildings, the interiors and the big objects
+    around (crates and the like don't count). **Follow the ground** keeps them
+    on it while they're moved.
+  - A move stops where a polygon would fold over, turn concave or leave the
+    cell: the game's paths need them convex. The vertices on the cell's sides
+    (hollow dots) stay, since the next cell joins this one there.
+  - The polygons' boxes, slopes, steep and small flags, the distances from
+    walls and the lookup tree are made again, and the special links (climbs,
+    drops, ladders) stay on their polygons, the next cells' too.
+
+### Changed
+- Navmesh made from collisions has the polygons' slope as the game writes it
+  (it was copied from the polygon there before), and making it again nearby
+  is faster: the collisions read are kept.
+
 ## [2.10.0] - 2026-12-02
 
 ### Added

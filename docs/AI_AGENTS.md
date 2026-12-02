@@ -310,6 +310,9 @@ The world map's **Navmesh** mode selects polygons:
 - **Make from collisions** makes the navmesh of a box again from the
   collision there, custom interiors included. Do this after placing a
   building or an interior.
+- The gizmo (Q) and the arrows move the selected polygons, or single
+  **Vertices** (N), as far as the polygons around stay convex; End puts them
+  on the ground. The vertices on a cell's sides can't be moved.
 
 From the command line:
 

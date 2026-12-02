@@ -13,6 +13,7 @@ pub mod collision;
 mod editor;
 pub mod stitch;
 
+pub(crate) use editor::Ground;
 pub use editor::{Generated, MadeNavmesh, cell_of};
 
 use glam::Vec3;

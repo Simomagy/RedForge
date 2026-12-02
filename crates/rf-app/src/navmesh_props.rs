@@ -1,8 +1,9 @@
-//! Properties of the navmesh polygons selected in "Navmesh" mode: their flags,
-//! audio and water depth, blocking them off, and growing the selection.
+//! Properties of the navmesh polygons or vertices selected in "Navmesh" mode:
+//! moving them, the polygons' flags, audio and water depth, blocking them off,
+//! and growing the selection.
 
 use eframe::egui::{self, DragValue, RichText};
-use rf_editor::{Editor, PolyRef};
+use rf_editor::{Editor, PolyRef, VertexRef};
 use rf_formats::formats::ynv::{NavmeshPolygon, POLY_FLAG_NAMES, poly_flags};
 
 use crate::map::helpers::navmesh::{group, polygon_key};
@@ -96,6 +97,127 @@ pub fn selected(tools: &Tools) -> Vec<PolyRef> {
 
 fn keys(polys: &[PolyRef]) -> Vec<HelperKey> {
     polys.iter().map(|p| polygon_key(p.navmesh, p.index)).collect()
+}
+
+/// The selected navmesh vertices, when they're what's selected.
+pub fn selected_vertices(tools: &Tools) -> Vec<VertexRef> {
+    if tools.mode != Mode::Navmesh {
+        return Vec::new();
+    }
+    let vertices = tools.helper_selection.iter().filter(|k| k.group == group::VERTEX);
+    vertices.map(|k| VertexRef { navmesh: k.source, index: k.index }).collect()
+}
+
+/// Polygons or vertices: what's hovered, selected and moved.
+fn what_ui(ui: &mut egui::Ui, editor: &Editor, tools: &mut Tools) {
+    ui.horizontal(|ui| {
+        ui.label("Select");
+        let mut vertices = tools.navmesh_vertices;
+        ui.selectable_value(&mut vertices, false, "Polygons");
+        ui.selectable_value(&mut vertices, true, "Vertices").on_hover_text(
+            "Single vertices, to move them: the dots around the mouse. The hollow ones are on the cell's sides \
+             and stay (N switches)",
+        );
+        tools.select_vertices(editor, vertices);
+    });
+}
+
+/// Moving the selected polygons or vertices: onto the ground, and whether
+/// they follow it.
+fn move_ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
+    ui.horizontal(|ui| {
+        let drop = ui.button("Put on the ground").on_hover_text(
+            "Each vertex onto the collision nearest under or over it (within 5 m): the ground, the buildings, \
+             the interiors and the objects around (End)",
+        );
+        if drop.clicked() {
+            tools.drop_vertices(editor);
+        }
+        ui.checkbox(&mut tools.navmesh_ground, "Follow the ground")
+            .on_hover_text("Moved with the gizmo or the arrows, the vertices stay on the collision under them");
+    });
+}
+
+/// The selected vertices: where they are, and moving them. Returns false when
+/// none are selected.
+pub fn vertices_ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools, error: &mut Option<String>) -> bool {
+    let vertices = selected_vertices(tools);
+    if vertices.is_empty() {
+        return false;
+    }
+    for v in &vertices {
+        if let Err(e) = editor.open_navmesh(v.navmesh) {
+            *error = Some(e);
+            return true;
+        }
+    }
+    let free = editor.movable_vertices(&vertices);
+    let mut navmeshes: Vec<u32> = vertices.iter().map(|v| v.navmesh).collect();
+    navmeshes.dedup();
+    let names: Vec<String> = navmeshes.iter().filter_map(|n| editor.navmesh(*n)).map(|d| d.file_name.clone()).collect();
+    ui.horizontal(|ui| {
+        let what = match vertices.as_slice() {
+            [one] => format!("Vertex {}", one.index),
+            all => format!("{} vertices", all.len()),
+        };
+        ui.label(RichText::new(what).strong());
+        ui.label("in");
+        ui.label(RichText::new(names.join(", ")).strong());
+    });
+    if let Some(p) = match vertices.as_slice() {
+        [one] => editor.navmesh_vertex(*one),
+        _ => None,
+    } {
+        // A number dragged shows as the gizmo's drag, and is one step.
+        let mut to = tools.navmesh_number.filter(|(v, _)| *v == vertices[0]).map_or(p, |(_, p)| p);
+        let (mut changed, mut released) = (false, false);
+        ui.add_enabled_ui(!free.is_empty(), |ui| {
+            ui.horizontal(|ui| {
+                for (axis, v) in [("X ", &mut to.x), ("Y ", &mut to.y), ("Z ", &mut to.z)] {
+                    let r = DragValue::new(v).speed(0.01).max_decimals(3).prefix(axis).update_while_editing(false);
+                    let r = ui.add(r);
+                    changed |= r.changed();
+                    released |= r.drag_stopped() || (r.changed() && !r.dragged());
+                }
+            });
+        });
+        if changed {
+            tools.navmesh_number = Some((vertices[0], to));
+            tools.navmesh_moving = editor.preview_vertices(&[(vertices[0], to)]);
+        }
+        if released && tools.navmesh_number.take().is_some() {
+            tools.move_vertices(editor, "Move navmesh", &[(vertices[0], to)]);
+        }
+    }
+    let fixed = vertices.len() - free.len();
+    if fixed > 0 {
+        let text = match (fixed, vertices.len()) {
+            (1, 1) => "On the cell's side: it stays, as the next cell joins this one there.".to_owned(),
+            _ => format!("{fixed} on the cell's sides: they stay, as the next cells join this one there."),
+        };
+        ui.label(RichText::new(text).color(egui::Color32::from_rgb(255, 160, 40)));
+    }
+    what_ui(ui, editor, tools);
+    move_ui(ui, editor, tools);
+    view_ui(ui, tools);
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "Q shows the gizmo, the arrows and Page Up / Down nudge. The polygons around go along, with the \
+             special links on them, and stop where one would fold over or turn concave: the game's paths need \
+             them convex. Ctrl+click adds or takes a vertex, Ctrl+drag adds those in a box.",
+        )
+        .weak(),
+    );
+    true
+}
+
+/// Nothing selected in "Navmesh" mode.
+pub fn nothing_ui(ui: &mut egui::Ui, editor: &Editor, tools: &mut Tools) {
+    let what = if tools.navmesh_vertices { "vertex" } else { "polygon" };
+    ui.label(RichText::new(format!("Click a navmesh {what} to select it.")).weak());
+    what_ui(ui, editor, tools);
+    view_ui(ui, tools);
 }
 
 /// What's drawn over the navmeshes, and "colour by flag": shown with or
@@ -387,6 +509,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools, error: &mut
             tools.helper_selection = keys(&found);
         }
     });
+    what_ui(ui, editor, tools);
+    move_ui(ui, editor, tools);
     view_ui(ui, tools);
     make_ui(ui, editor, tools, &polys, error);
 
@@ -488,7 +612,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools, error: &mut
     ui.label(
         RichText::new(
             "Click a polygon to select it, Ctrl+click to add or take one, Shift+click to add. Ctrl+drag \
-             adds the polygons in a box, Shift+drag paints polygons in, Shift+Ctrl+drag out. A changed \
+             adds the polygons in a box, Shift+drag paints polygons in, Shift+Ctrl+drag out. Q moves them \
+             with the gizmo (the polygons around stretch along), End puts them on the ground. A changed \
              navmesh goes in the project, and replaces the game's when exported (RedM loads it when \
              you connect).",
         )

@@ -50,9 +50,9 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Ambient mask volumes**: switch off the game's where a building was
   removed or moved (the dark patch it leaves), or edit, move, duplicate and
   delete them; edited zones are saved and exported with their textures.
-- **Navmeshes**: edit the game's navigation meshes polygon by polygon, block
-  areas off, or make them again from the collisions around a new building or
-  interior.
+- **Navmeshes**: edit the game's navigation meshes polygon by polygon, move
+  their vertices, block areas off, or make them again from the collisions
+  around a new building or interior.
 - **Pause map editor**: draw roads, trails, railroads, building footprints
   (from shapes, or freehand with straight and curved sides), labels (in the
   game's own fonts) and pictures on the pause map and the minimap, or erase
@@ -139,7 +139,7 @@ select it for its fields in Properties.
 | Entity | The map's entities (the default) |
 | Light | The entities' lights, picked by their reach |
 | Physics | The collisions around you, the world's and the entities', by material |
-| Navmesh | The navigation meshes around you: select polygons to edit their flags, or block them off so no path goes in or out |
+| Navmesh | The navigation meshes around you: select polygons to edit their flags, or block them off so no path goes in or out; move them, or single vertices (N), with the gizmo |
 | Skeleton | The bones of the entities that have one |
 | Occlusion | The ymaps' box occluders and occlude models |
 | Interior Instance | The interiors' rooms, portals and time cycle modifiers |
@@ -256,10 +256,10 @@ the packages (MSI, Arch, AUR, `.deb`, AppImage, Flatpak) are built.
 
 What's planned for the next versions is on the
 [RedForge Roadmap](https://github.com/users/Simomagy/projects/3) board: one
-milestone per version. Navmesh editing (2.7 and 2.8) and the pause map and
-minimap editor (2.9) are done; next come ambient mask volumes and a brush for
-grass, trees and plants, navmesh geometry, animations in Blender, vehicles,
-and scenario points. Each area is an epic issue with its parts as sub-issues.
+milestone per version. Navmesh editing (2.7 and 2.8), the pause map and
+minimap editor (2.9), ambient mask volumes and the brush for grass, trees and
+plants (2.10) are done; next come navmesh geometry, animations in Blender,
+vehicles, and scenario points. Each area is an epic issue with its parts as sub-issues.
 
 ## Contributing
 

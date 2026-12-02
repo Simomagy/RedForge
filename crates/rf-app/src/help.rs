@@ -33,6 +33,7 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Right click while placing", "Stop placing"),
             ("B", "Brush: drag to paint grass, or trees and plants (Shift: erase them), its options in Properties"),
             ("[ / ] with the brush", "Smaller, bigger brush"),
+            ("N in Navmesh mode", "Select vertices, or polygons again"),
         ],
     ),
     (
