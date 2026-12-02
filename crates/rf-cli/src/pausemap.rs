@@ -68,7 +68,7 @@ pub fn run(fs: &Rpf8FileSystem, strings: &HashIndex, o: &Options) -> Result<()> 
     let info: BTreeMap<String, String> =
         [("description".to_owned(), "Pause map tiles drawn with RedForge.".to_owned())].into();
     let request = redm::Request { resource: o.out.clone(), info, ..Default::default() };
-    let done = redm::export(&request, strings, &|_, _| Vec::new(), &files, &Progress::default())
+    let done = redm::export(&request, strings, &|_, _| Vec::new(), &files, &Default::default(), &Progress::default())
         .map_err(anyhow::Error::msg)?;
     println!("{}: {} files in stream", o.out.display(), done.written.len());
     Ok(())

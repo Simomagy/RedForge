@@ -4,7 +4,7 @@
 //! info lines given (author, description, version) and what a map needs
 //! (`this_is_a_map`, a `DLC_ITYP_REQUEST` per ytyp) are put in it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,10 +12,12 @@ use rf_formats::formats::meta::fix_sollumz_ytyp;
 use rf_formats::hash::HashIndex;
 use rf_formats::rpf8::Rpf8FileSystem;
 use rf_game::GameData;
+use rf_game::timecycle::{self, Modifier};
 
 use crate::Editor;
 use crate::amv;
 use crate::anim::AnimSource;
+use crate::fog;
 use crate::grass::Terrain;
 use crate::pausemap::Drawing;
 use crate::prebake::{self, MapEdits};
@@ -106,6 +108,8 @@ pub struct Exported {
     /// into four texture dictionaries (among `written`), and put in a room in
     /// the ytyp that went out.
     pub probes: usize,
+    /// How many rooms got a time cycle without the fog outdoors ([`fog`]).
+    pub rooms: usize,
     /// What to tell of the interiors: those left without a volume or a probe,
     /// and what else their lighting lacks.
     pub notes: Vec<String>,
@@ -124,19 +128,22 @@ pub struct Request {
     pub before: Vec<String>,
     /// The number of the zone its interiors' volumes go in.
     pub zone: u32,
+    /// Whether the fog outdoors is kept out of its interiors ([`fog`]).
+    pub no_fog: bool,
 }
 
 /// `ground` gives the terrain around the interiors, for their light;
 /// `generated` are files made for the export (the pause map's tiles): name,
-/// bytes.
+/// bytes. `time_cycles` are the game's modifiers, for [`Request::no_fog`].
 ///
 /// What takes long comes first, and can be stopped: nothing is written until
 /// it's all made.
 pub fn export(
-    Request { resource, files, info, before, zone }: &Request,
+    Request { resource, files, info, before, zone, no_fog }: &Request,
     hashes: &HashIndex,
     ground: &amv::GroundOf,
     generated: &[(String, Vec<u8>)],
+    time_cycles: &HashMap<u32, Modifier>,
     progress: &Progress,
 ) -> Result<Exported, String> {
     let io = |e: std::io::Error, p: &Path| format!("{}: {e}", p.display());
@@ -167,8 +174,24 @@ pub fn export(
     // black by day: one is baked for each into zone `zone`, unless the project
     // has a zone of its own (a game zone edited doesn't count). And one with no
     // reflection probe has nothing of its own for them to reflect.
-    let baked = amv::bake_project(files, *zone, hashes, ground, progress);
+    let mut baked = amv::bake_project(files, *zone, hashes, ground, progress);
     progress.go_on()?;
+    // An interior with no reflection probe gets one: its textures, and its ytyp
+    // goes out with the probe in a room (the project's own file stays as it is).
+    for (path, with_probe) in baked.ytyps.drain(..) {
+        if let Some((_, data, _)) = out.iter_mut().find(|(_, _, from)| **from == path) {
+            *data = Some(with_probe);
+        }
+    }
+    let rooms = match no_fog {
+        true => {
+            let is_ytyp = |name: &str| name.to_lowercase().ends_with(".ytyp");
+            let ytyps = out.iter_mut().filter(|(name, ..)| is_ytyp(name)).filter_map(|(_, data, _)| data.as_mut());
+            let name = resource.file_name().unwrap_or_default().to_string_lossy();
+            fog::keep_out(ytyps, &name, time_cycles)
+        }
+        false => fog::Rooms::default(),
+    };
 
     progress.step("Writing the files", 1.0, 1.0);
     std::fs::create_dir_all(&stream).map_err(|e| io(e, &stream))?;
@@ -188,12 +211,6 @@ pub fn export(
             done.written.push(name);
         }
     }
-    // An interior with no reflection probe gets one: its textures, and its ytyp
-    // goes out with the probe in a room (the project's own file stays as it is).
-    for (path, data) in &baked.ytyps {
-        let to = stream.join(path.file_name().unwrap_or_default());
-        std::fs::write(&to, data).map_err(|e| io(e, &to))?;
-    }
     for (name, data) in &baked.textures {
         let to = stream.join(name);
         std::fs::write(&to, data).map_err(|e| io(e, &to))?;
@@ -207,6 +224,8 @@ pub fn export(
     done.volumes = baked.volumes;
     done.probes = baked.probes;
     done.notes = baked.notes;
+    done.rooms = rooms.rooms;
+    done.notes.extend(rooms.notes.iter().cloned());
     // Only what RedForge wrote goes; other files in stream stay.
     for name in before {
         let gone = !done.written.iter().any(|w| w.eq_ignore_ascii_case(name));
@@ -227,6 +246,24 @@ pub fn export(
     for name in done.removed.iter().filter(|n| n.to_lowercase().ends_with(".ytyp")) {
         let quoted = format!("'stream/{name}'");
         text = text.split_inclusive('\n').filter(|line| !line.contains(&quoted)).collect();
+    }
+    // The rooms' time cycles: in a file of the resource, which the manifest
+    // loads before the ytyps. None any more: the one written before goes.
+    let file = resource.join(fog::FILE);
+    let quoted = format!("'{}'", fog::FILE);
+    let ours = std::fs::read_to_string(&file).is_ok_and(|t| fog::is_ours(&t));
+    if rooms.modifiers.is_empty() {
+        if ours {
+            std::fs::remove_file(&file).map_err(|e| io(e, &file))?;
+            text = text.split_inclusive('\n').filter(|line| !line.contains(&quoted)).collect();
+        }
+    } else {
+        std::fs::write(&file, rooms.xml()).map_err(|e| io(e, &file))?;
+        if !text.contains(&quoted) {
+            let lines = format!("files {{ {quoted} }}\r\ndata_file 'TIMECYCLEMOD_FILE' {quoted}\r\n");
+            let at = text.find("data_file 'DLC_ITYP_REQUEST'").unwrap_or(text.len());
+            text.insert_str(at, &lines);
+        }
     }
     let mut added = String::new();
     if !text.contains("rdr3_warning") {
@@ -344,7 +381,8 @@ impl Job {
             progress.go_on()?;
         }
         let ground = |min, max| self.terrain.triangles(min, max);
-        done.exported = export(&self.request, &self.hashes, &ground, &generated, progress)?;
+        let time_cycles = if self.request.no_fog { timecycle::modifiers(&self.fs) } else { HashMap::new() };
+        done.exported = export(&self.request, &self.hashes, &ground, &generated, &time_cycles, progress)?;
         Ok(done)
     }
 }
@@ -367,8 +405,9 @@ mod tests {
             info: info.clone(),
             before: before.to_vec(),
             zone,
+            no_fog: false,
         };
-        super::export(&request, &HashIndex::new(), &|_, _| Vec::new(), &[], &Progress::default())
+        super::export(&request, &HashIndex::new(), &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default())
     }
 
     #[test]
@@ -421,7 +460,7 @@ mod tests {
         let stopped = Progress::default();
         stopped.stop();
         let request = Request { resource: res.clone(), files: files.clone(), zone: 184, ..Default::default() };
-        let e = super::export(&request, &hashes, &|_, _| Vec::new(), &[], &stopped).unwrap_err();
+        let e = super::export(&request, &hashes, &|_, _| Vec::new(), &[], &HashMap::new(), &stopped).unwrap_err();
         assert!(e == crate::progress::STOPPED && !res.exists());
 
         let done = export(&res, &files, &BTreeMap::new(), &[], 184).unwrap();
@@ -448,6 +487,48 @@ mod tests {
         // the whole of it, which needs no time cycle; and it has its probe now.)
         assert_eq!(done.notes.len(), 1, "{:?}", done.notes);
         assert!(done.notes[0].contains("1 of 1 entities"), "{:?}", done.notes);
+
+        // Without the fog: the room has a time cycle of the resource's own, loaded
+        // before the ytyp; the probe is still there, and the project's file as it was.
+        let project_ytyp = std::fs::read(&files[1]).unwrap();
+        let request = Request {
+            resource: res.clone(),
+            files: files.clone(),
+            before: done.written.clone(),
+            zone: 184,
+            no_fog: true,
+            ..Default::default()
+        };
+        let no_fog = |request: &Request| {
+            super::export(request, &hashes, &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default()).unwrap()
+        };
+        let manifest = || std::fs::read_to_string(res.join("fxmanifest.lua")).unwrap();
+        let time_cycle = || {
+            let ytyp = Meta::read(&std::fs::read(res.join("stream/house.ytyp")).unwrap()).unwrap().root.unwrap();
+            let mlo = crate::interior::archetypes(&ytyp)[0].as_ref().unwrap();
+            mlo.bags("rooms").unwrap().last().unwrap().as_ref().unwrap().hash("timecycleName")
+        };
+        let before = manifest();
+        // The house's only room is its outdoors: nothing to keep the fog out of.
+        assert_eq!(no_fog(&request).rooms, 0);
+        assert!(!res.join(fog::FILE).exists() && manifest() == before);
+        let mut ytyp = Meta::read(&project_ytyp).unwrap();
+        let mlo = crate::interior::archetypes_mut(ytyp.root.as_mut().unwrap()).unwrap()[0].as_mut().unwrap();
+        let rooms = mlo.bags_mut("rooms").unwrap();
+        rooms.push(rooms[0].clone());
+        std::fs::write(&files[1], ytyp.save().unwrap()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(no_fog(&request).rooms, 1);
+            assert_eq!((time_cycle(), rooms_with_probe(&res.join("stream/house.ytyp"))), (joaat("town_no_fog"), 1));
+            let text = manifest();
+            assert_eq!(text.matches(fog::FILE).count(), 2, "{text}");
+            assert!(text.find("TIMECYCLEMOD_FILE").unwrap() < text.find("DLC_ITYP_REQUEST").unwrap(), "{text}");
+            assert!(std::fs::read_to_string(res.join(fog::FILE)).unwrap().contains("town_no_fog"));
+        }
+        // Not wanted any more: all as before.
+        assert_eq!(no_fog(&Request { no_fog: false, ..request }).rooms, 0);
+        assert!(!res.join(fog::FILE).exists() && manifest() == before && time_cycle() == 0);
+        std::fs::write(&files[1], project_ytyp).unwrap();
 
         // A game zone edited is about the game's buildings: the volume is baked all the same.
         let game_zone = dir.path().join("amv_zone_13.ymt");

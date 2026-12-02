@@ -59,6 +59,14 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 - `rf amv-project` bakes the ambient mask volumes of a project's interiors as
   its export does.
 
+- **Keep the fog out of the interiors** (Project pane, RedM resource): the
+  weather's fog and New Austin's dust go through walls, and no flag of an
+  interior stops them. With this on, the export gives each room a time cycle of
+  the resource's own, its usual one with the fog starting past the interior, in
+  a `redforge_timecycle.xml` that the manifest loads. The fog still shows
+  outdoors, through the windows. The project's files stay as they are, and
+  turned off it all goes at the next export.
+
 ### Changed
 - **Exporting no longer freezes the app**: a window says what's being made and
   how far it is (the light of an interior takes a while), and Cancel stops it,

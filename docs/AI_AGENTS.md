@@ -262,6 +262,15 @@ verified:
   the project and the game's terrain as in the light's way, which `amv-bake`
   doesn't. A time cycle can't darken a cave: the interiors' only set the
   artificial ambient, and what's seen of the sky comes on top.
+  **Fog and dust inside** (New Austin above all): they're volumetric and go
+  through walls; no room, portal or interior flag stops them. The room's time
+  cycle does, with `fog_start`, the metres from the camera where the fog begins
+  (`30.000 5000.000`, or the interior's size if larger). Thinner fog
+  (`local_atmosphere_*_density*`) and `no_weather_fx` don't. The app's export
+  does it ("Keep the fog out of the interiors"). By hand: copy the room's
+  modifier from the game's `timecycle_mods_*.xml` under a new name, set
+  `fog_start`, load the XML with `files {}` and `data_file
+  'TIMECYCLEMOD_FILE'`, and give the room that name.
   `amv-bake` also reports rooms without a time cycle or probe, and entities
   without flags 0x180000.
 - **Trees and rocks' collision**: the game's trees, big rocks and logs are

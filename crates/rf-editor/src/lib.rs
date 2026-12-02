@@ -24,6 +24,7 @@ pub mod amvzone;
 pub mod anim;
 pub mod autosave;
 pub mod batches;
+pub mod fog;
 pub mod grass;
 pub mod props;
 pub mod interior;

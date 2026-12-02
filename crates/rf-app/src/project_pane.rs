@@ -33,6 +33,8 @@ const EXPORTED: &str = "exported";
 /// In a project's export settings: the number of the zone its ambient mask
 /// volumes are baked into.
 const AMV_ZONE: &str = "amvZone";
+/// Whether the fog outdoors is kept out of its interiors.
+const NO_FOG: &str = "noFog";
 /// How often the changed files are autosaved.
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(120);
 
@@ -227,6 +229,8 @@ struct ExportForm {
     description: String,
     /// The number of the zone of ambient mask volumes the export bakes.
     amv_zone: String,
+    /// Whether the rooms get time cycles without the fog outdoors.
+    no_fog: bool,
 }
 
 impl ProjectPane {
@@ -1130,6 +1134,7 @@ impl ProjectPane {
                 description: info("description").unwrap_or_default(),
                 amv_zone: get(AMV_ZONE)
                     .unwrap_or_else(|| zones::zones_in(Path::new(&folder)).number_for(&resource).to_string()),
+                no_fog: get(NO_FOG).is_some_and(|v| v == "true"),
                 resource,
                 folder,
             }
@@ -1211,6 +1216,13 @@ impl ProjectPane {
                             false => Err("Choose the resources folder first".into()),
                         });
                     }
+                    ui.end_row();
+                    ui.label("Fog");
+                    ui.checkbox(&mut form.no_fog, "Keep it out of the interiors").on_hover_text(
+                        "The weather's fog and New Austin's dust go through walls. With this each room gets a time cycle of \
+                         the resource's own, its usual one with the fog starting past the interior: it still shows \
+                         outdoors, through the windows. The project's files stay as they are.",
+                    );
                     ui.end_row();
                 }
             });
@@ -1308,9 +1320,11 @@ impl ProjectPane {
         .collect();
         let zone = form.amv_zone.trim().parse().unwrap_or(rf_editor::amv::FIRST_FREE_ZONE);
         let has_interior = editor.has_interior();
+        let no_fog = has_interior && form.no_fog;
         if let Some(p) = &mut editor.project {
             if has_interior {
                 p.export.insert(AMV_ZONE.into(), zone.to_string());
+                p.export.insert(NO_FOG.into(), form.no_fog.to_string());
             }
             p.export.insert("resource".into(), name.clone());
             p.export.insert("folder".into(), form.folder.clone());
@@ -1320,7 +1334,7 @@ impl ProjectPane {
         let file_name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let missing = missing.iter().map(file_name).collect();
         let stale = files.iter().filter(|f| self.unsaved_animations.contains(f)).map(file_name).collect();
-        let job = editor.export_job(redm::Request { resource, files, info, before, zone });
+        let job = editor.export_job(redm::Request { resource, files, info, before, zone, no_fog });
         self.exporting = Some(Exporting::start(job, name, form.folder.into(), missing, stale));
     }
 
@@ -1356,6 +1370,11 @@ impl ProjectPane {
             0 => removed,
             1 => format!("{removed}; drew a reflection probe for its interior"),
             n => format!("{removed}; drew reflection probes for {n} interiors"),
+        };
+        let removed = match done.rooms {
+            0 => removed,
+            1 => format!("{removed}; kept the fog out of a room"),
+            n => format!("{removed}; kept the fog out of {n} rooms"),
         };
         let cut_files = props.files.iter().filter(|(n, _)| n.contains("static_instance")).count();
         let removed = match cut_files {

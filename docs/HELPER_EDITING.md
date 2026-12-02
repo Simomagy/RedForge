@@ -432,6 +432,18 @@ Editor web app (`rf_editor::pausemap`, the app's `pausemap`). Verified:
 - **Caves** (verified): the game's have one volume of a single cell, all
   zeros. Its interiors' time cycles only set the artificial ambient: the
   sky's, by day, is kept out by the volume alone.
+- **Fog indoors** (`rf-editor/src/fog.rs`): a popzone's `vfxRegion` blows the
+  desert's dust around the camera (`env_desert_ground_dust`, in `core.ypt`: a
+  fog volume with wind and no collision), and the weathers have a fog of their
+  own. Tested in game, in a church's rooms with time cycles of the resource:
+  - the volumes' `local_atmosphere_fog_volume_{dust,smoke}_density_mult` at 0
+    with `no_weather_fx` and `no_rain`: still there;
+  - `local_atmosphere_fog_density` and `..._localized_fog_density_mult` at 0:
+    still there;
+  - `fog_start` at 30 alone: gone.
+
+  A room takes a time cycle that a resource loads as `TIMECYCLEMOD_FILE`. The
+  game names them in any case, and the rooms have the lower case's hash.
 - **RedM** (tested, #29): a streamed `amv_zone_<n>` replaces the game's whole
   zone n; items switched off and items deleted both stop darkening. RedM
   numbers the zones as update_4 does (Tumbleweed's zone 94, 89 in the base

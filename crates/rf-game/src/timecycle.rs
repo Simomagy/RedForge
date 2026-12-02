@@ -4,9 +4,11 @@
 //! between, and the sun follows `common:/data/levels/rdr3/time.xml`'s path.
 
 use std::collections::HashMap;
+use std::fmt::Write;
 
+use rf_formats::hash::joaat;
 use rf_formats::rpf8::Rpf8FileSystem;
-use rf_formats::xml::reader::XmlDocument;
+use rf_formats::xml::reader::{XmlDocument, XmlError};
 
 /// The weathers there are timecycles for.
 pub const WEATHERS: [&str; 22] = [
@@ -88,6 +90,80 @@ impl Default for NightSettings {
     fn default() -> Self {
         Self { exposure: -3.0, vision: 1.0, moon: 1.0, sky_glow: 1.0 }
     }
+}
+
+/// A time cycle modifier: what a room, a place or a script changes of the
+/// weather's time cycle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Modifier {
+    pub name: String,
+    /// The values it changes, in the file's order, each with its two numbers
+    /// as written.
+    pub values: Vec<(String, String)>,
+}
+
+impl Modifier {
+    pub fn set(&mut self, name: &str, value: impl Into<String>) {
+        match self.values.iter_mut().find(|(n, _)| n == name) {
+            Some(v) => v.1 = value.into(),
+            None => self.values.push((name.to_owned(), value.into())),
+        }
+    }
+}
+
+/// The game's time cycle modifiers (`common:/data/timecycle/timecycle_mods_1.xml`
+/// and on, the patched files if there are), by their names' hash.
+pub fn modifiers(fs: &Rpf8FileSystem) -> HashMap<u32, Modifier> {
+    let mut out = HashMap::new();
+    for n in 1.. {
+        let text = ["update_1.rpf/common", "common_0.rpf"]
+            .iter()
+            .find_map(|p| fs.extract(fs.find(&format!("{p}/data/timecycle/timecycle_mods_{n}.xml"))?).ok());
+        let Some(text) = text else { break };
+        match read_modifiers(&String::from_utf8_lossy(&text)) {
+            Ok(mods) => out.extend(mods.into_iter().map(|m| (joaat(&m.name.to_lowercase()), m))),
+            Err(e) => log::warn!("timecycle_mods_{n}.xml: {e}"),
+        }
+    }
+    out
+}
+
+/// The modifiers of a `timecycle_modifier_data` file.
+pub fn read_modifiers(text: &str) -> Result<Vec<Modifier>, XmlError> {
+    XmlDocument::new(text).with_root(None, |root| {
+        let mods = root.node.children().filter(|n| n.has_tag_name("modifier"));
+        mods.map(|m| Modifier {
+            name: m.attribute("name").unwrap_or_default().to_owned(),
+            values: m
+                .children()
+                .filter(|n| n.is_element())
+                .map(|v| (v.tag_name().name().to_owned(), v.text().unwrap_or_default().trim().to_owned()))
+                .collect(),
+        })
+        .collect()
+    })
+}
+
+/// A `timecycle_modifier_data` file with these modifiers, as the game's are
+/// written, after a comment.
+pub fn write_modifiers(comment: &str, modifiers: &[Modifier]) -> String {
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- {comment} -->\n\n<timecycle_modifier_data version=\"1.000000\">\n"
+    );
+    for m in modifiers {
+        let _ = writeln!(
+            out,
+            "  <modifier name=\"{}\" description=\"\" numMods=\"{}\" userFlags=\"0\">",
+            m.name,
+            m.values.len()
+        );
+        for (name, value) in &m.values {
+            let _ = writeln!(out, "    <{name}>{value}</{name}>");
+        }
+        out.push_str("  </modifier>\n");
+    }
+    out.push_str("</timecycle_modifier_data>\n");
+    out
 }
 
 #[derive(Clone, Debug, Default)]
@@ -215,6 +291,20 @@ impl TimeCycle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modifiers_round_trip() {
+        let text = "<?xml version=\"1.0\"?>\n<timecycle_modifier_data version=\"1.000000\">\n  <modifier name=\"a_room\" \
+                    description=\"\" numMods=\"2\" userFlags=\"0\">\n    <fog_start>3.000 0.000</fog_start>\n    \
+                    <postfx_exposure> 1.000 0.000 </postfx_exposure>\n  </modifier>\n</timecycle_modifier_data>";
+        let mut mods = read_modifiers(text).unwrap();
+        assert_eq!((mods.len(), mods[0].name.as_str(), mods[0].values.len()), (1, "a_room", 2));
+        mods[0].set("fog_start", "30.000 5000.000");
+        mods[0].set("no_rain", "1.000 0.000");
+        let written = write_modifiers("Made here", &mods);
+        assert!(written.contains("numMods=\"3\"") && written.contains("<fog_start>30.000 5000.000</fog_start>"));
+        assert_eq!(read_modifiers(&written).unwrap(), mods);
+    }
 
     #[test]
     fn values_blend_between_keyframes() {
