@@ -48,13 +48,42 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
   the same two corners on an edge as the one across it, and the special links,
   the next cells' too, go on the polygon now under their end.
 
+- **Fill the gaps** (Project pane, RedM resource, under Ambient zone) writes
+  `000_redforge_amv_zones`, a resource with an empty ambient zone for each
+  number from 183 to 250. The game loads the zones only up to the first number
+  missing, so one map stopped, or not on the server, left every map with a
+  higher number lit as outdoors by day. The maps' own zones replace the empty
+  ones, as long as the resource keeps its name (of two streamed files named the
+  same, RedM uses the one of the resource last in the alphabet). `rf amv-zones`
+  does the same, and lists the numbers the server's maps have.
+- `rf amv-project` bakes the ambient mask volumes of a project's interiors as
+  its export does.
+
 ### Changed
+- **Exporting no longer freezes the app**: a window says what's being made and
+  how far it is (the light of an interior takes a while), and Cancel stops it,
+  with the resource left as it was. Closing RedForge or opening another project
+  meanwhile waits for it.
+- **Ambient zone** is in the RedM resource section only when the project has an
+  interior that one of its ymaps places.
+- The export says when the project's ambient zone has the number of another
+  resource there, or a number before it is missing. A project not exported yet
+  gets the first number free in the resources folder, instead of 183.
 - Navmesh made from collisions has the polygons' slope as the game writes it
   (it was copied from the polygon there before), and making it again nearby
   is faster: the collisions read are kept. It changes fewer of the next cells:
   polygons keep their numbers where they can.
 
 ### Fixed
+- **Caves, crypts and cellars are dark by day**: the ambient mask volumes the
+  export bakes for them let the sky in. The rock between two chambers counted
+  as a room, and neither the terrain over a cave nor the interiors beside it
+  (the church over a crypt) were in the light's way. Light off the walls also
+  reached the whole interior, and now stays in the rooms near where it comes
+  in. Small interiors with windows hardly change, large ones can be darker far
+  from them. Export again the maps with something underground.
+- The export writes the ytyps' portals as the game has them for interiors made
+  in Blender and converted by `rf from-xml`, as opening them in RedForge did.
 - Navmesh made from collisions up to a cell's side joins all of the cell's
   border polygons: one in eight, with a corner a few centimetres in, was left
   out. A special link of the next cell whose polygon went without

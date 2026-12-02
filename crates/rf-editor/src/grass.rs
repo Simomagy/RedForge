@@ -15,10 +15,13 @@
 //! erased grass shows in RedM (tested, #41).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::{Vec2, Vec3};
 use rf_formats::formats::databag::DataBag;
+use rf_formats::rpf8::Rpf8FileSystem;
+use rf_game::GameData;
+use rf_game::materials::Materials;
 use rf_world::batch::{batch_list, instance_list, instance_transform};
 
 use crate::batches::{self, GrassPoint};
@@ -154,7 +157,44 @@ pub struct Ground {
     pub terrain: bool,
 }
 
+/// The game's terrain, from its static collision.
+pub struct Terrain {
+    fs: Arc<Rpf8FileSystem>,
+    data: Arc<GameData>,
+    materials: OnceLock<Materials>,
+    cache: Mutex<collision::Cache>,
+}
+
+impl Terrain {
+    /// Its triangles in a box (those of its materials): what hides the sky from
+    /// a cave.
+    pub fn triangles(&self, min: Vec3, max: Vec3) -> Vec<[Vec3; 3]> {
+        let area = (min, max);
+        let mut triangles = Vec::new();
+        let materials = self.materials.get_or_init(|| Materials::load(&self.fs));
+        let mut cache = self.cache.lock().unwrap();
+        for p in collision::files_in(&self.data, area, &[]) {
+            if !self.fs.name(p.file).to_lowercase().contains("static_instance") {
+                cache.file(&self.fs, p, area, &mut triangles);
+            }
+        }
+        let mut ground: HashMap<u16, bool> = HashMap::new();
+        triangles.retain(|t| {
+            let id = t.material.data1.hash();
+            let inside = t.v.iter().fold(Vec3::MAX, |a, v| a.min(*v)).cmple(max).all()
+                && t.v.iter().fold(Vec3::MIN, |a, v| a.max(*v)).cmpge(min).all();
+            inside && *ground.entry(id).or_insert_with(|| is_ground(&materials.name(id)))
+        });
+        triangles.into_iter().map(|t| t.v).collect()
+    }
+}
+
 impl Editor {
+    /// The terrain, to be looked up elsewhere: on another thread too.
+    pub fn terrain(&self) -> Terrain {
+        Terrain { fs: self.fs.clone(), data: self.data.clone(), materials: OnceLock::new(), cache: Default::default() }
+    }
+
     /// The ground at `p` (x, y): the upward face of the static collision
     /// nearest to `near` in height (so under a roof the ground, not the roof).
     pub fn ground_at(&mut self, p: Vec2, near: f32) -> Option<Ground> {

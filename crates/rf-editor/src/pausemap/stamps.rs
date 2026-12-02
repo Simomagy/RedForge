@@ -97,6 +97,10 @@ pub struct Pictures {
 }
 
 impl Pictures {
+    pub(super) fn snapshot(&self) -> Pictures {
+        Pictures { images: self.images.clone(), fields: Default::default() }
+    }
+
     pub fn get(&self, id: &str) -> Option<&Arc<Picture>> {
         self.images.get(id)
     }

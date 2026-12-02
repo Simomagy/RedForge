@@ -19,6 +19,14 @@ pub struct Assets {
     pub pictures: Pictures,
 }
 
+impl Assets {
+    /// The same fonts and pictures, for another thread (what's made from them
+    /// starts over).
+    pub fn snapshot(&self) -> Assets {
+        Assets { fonts: self.fonts.clone(), lettering: Default::default(), pictures: self.pictures.snapshot() }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Mark {
     Shapes(Shapes),

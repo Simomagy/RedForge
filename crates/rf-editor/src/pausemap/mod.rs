@@ -27,7 +27,7 @@ pub mod project_file;
 pub mod stamps;
 pub mod tile;
 
-pub use editing::DOC_NAME;
+pub use editing::{DOC_NAME, Drawing};
 pub use families::{FAMILIES, Family, Fit, Layer, WORLD_H, WORLD_W, fit_of};
 pub use library::{FamilyData, Library};
 pub use marks::{Assets, Mark, mark_for};

@@ -421,7 +421,17 @@ Editor web app (`rf_editor::pausemap`, the app's `pausemap`). Verified:
 - **What makes sense**: deleting, switching off (`enabled`) and the falloff,
   blend and flag fields are safe; moving or resizing only with the building
   the volume was baked for; duplicating needs a new uuid and copies of the
-  textures. New volumes can't be baked.
+  textures.
+- **Numbers**: the game loads `amv_zone_0`, 1, 2... up to the first one
+  missing (tested: with 183 and 186 to 190 missing, the RedM client never
+  asked for the files of 191; with a resource that has all of 183 to 250, it
+  asked for every one). `rf-editor/src/zones.rs` writes that resource. The
+  maps' zones replace its only if its name comes before theirs: as
+  `redforge_amv_zones` it took the place of 184 and 185, of resources in B and
+  M, and not of 191, which one in `rf_` had.
+- **Caves** (verified): the game's have one volume of a single cell, all
+  zeros. Its interiors' time cycles only set the artificial ambient: the
+  sky's, by day, is kept out by the volume alone.
 - **RedM** (tested, #29): a streamed `amv_zone_<n>` replaces the game's whole
   zone n; items switched off and items deleted both stop darkening. RedM
   numbers the zones as update_4 does (Tumbleweed's zone 94, 89 in the base

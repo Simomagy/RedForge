@@ -128,7 +128,8 @@ struct AutoShot {
     key_test: Option<(egui::Key, egui::Modifiers, u8)>,
     /// A second screenshot half a second after the first
     /// (`REDFORGE_SCREENSHOT_AGAIN=<png>`), to see what changes between
-    /// frames of a still view (flickering).
+    /// frames of a still view (flickering); or after
+    /// `REDFORGE_SCREENSHOT_AGAIN_DELAY` seconds.
     again: Option<PathBuf>,
     tab_shown: bool,
     objects_search: Option<String>,
@@ -141,8 +142,8 @@ struct AutoShot {
 
 /// A frame's events each for `;`-separated steps at fractions of the
 /// window: `move:x,y`, `click:x,y`, `sclick:x,y` (with Shift),
-/// `drag:x,y>x,y`, `hold:x,y>x,y` (a drag not let go) and `key:<name>`, with
-/// a pause after each (no double clicks).
+/// `drag:x,y>x,y`, `hold:x,y>x,y` (a drag not let go), `key:<name>` and
+/// `ckey:<name>` (with Ctrl), with a pause after each (no double clicks).
 fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<egui::Event>> {
     use egui::{Event, Modifiers, PointerButton};
     let at = |s: &str| -> Option<egui::Pos2> {
@@ -174,12 +175,14 @@ fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<eg
                     frames.push_back(vec![button(b, false, Modifiers::NONE)]);
                 }
             }
-            "key" if egui::Key::from_name(arg).is_some() => {
+            "key" | "ckey" if egui::Key::from_name(arg).is_some() => {
                 let key = egui::Key::from_name(arg).unwrap();
+                let modifiers = if kind == "ckey" { Modifiers::CTRL | Modifiers::COMMAND } else { Modifiers::NONE };
+                frames.push_back(vec![Event::ModifiersChanged(modifiers)]);
                 for pressed in [true, false] {
-                    let modifiers = Modifiers::NONE;
                     frames.push_back(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
                 }
+                frames.push_back(vec![Event::ModifiersChanged(Modifiers::NONE)]);
             }
             _ => log::warn!("REDFORGE_TEST_GESTURES: what's {step:?}?"),
         }
@@ -1220,7 +1223,8 @@ impl RedForgeApp {
             if let Some(again) = a.again.take() {
                 a.out = again;
                 a.requested = false;
-                a.delay = a.opened.map_or(0.0, |t| t.elapsed().as_secs_f32()) + 0.5;
+                let later = std::env::var("REDFORGE_SCREENSHOT_AGAIN_DELAY").ok().and_then(|d| d.parse().ok());
+                a.delay = a.opened.map_or(0.0, |t| t.elapsed().as_secs_f32()) + later.unwrap_or(0.5);
                 return;
             }
             self.quitting = true;
@@ -1564,7 +1568,7 @@ impl eframe::App for RedForgeApp {
     }
 
     /// Closing the window (its X, Alt+F4, File > Quit) asks first when files
-    /// have unsaved changes; here, as this runs when the window is minimised
+    /// have unsaved changes, and waits for an export going on; here, as this runs when the window is minimised
     /// too.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update.poll(ctx);
@@ -1573,7 +1577,7 @@ impl eframe::App for RedForgeApp {
             && !self.quitting
             && self.auto.as_ref().is_none_or(|a| a.quit_test.is_some())
             && matches!(self.game, GameState::Ready(_))
-            && self.editor.as_ref().is_some_and(Editor::has_unsaved)
+            && (self.project_pane.is_exporting() || self.editor.as_ref().is_some_and(Editor::has_unsaved))
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1965,7 +1969,9 @@ impl eframe::App for RedForgeApp {
         if let Some(ed) = &mut self.editor {
             let (pane, settings) = (&mut self.project_pane, &mut self.settings);
             let key = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
-            if key(egui::Key::S) {
+            if pane.is_exporting() {
+                // Its window is in front.
+            } else if key(egui::Key::S) {
                 pane.save_all(ed, settings);
             } else if key(egui::Key::O) {
                 pane.open_dialog(ed, settings);

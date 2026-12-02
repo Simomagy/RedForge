@@ -38,11 +38,13 @@ pub mod pausemap;
 pub mod placement;
 pub mod prebake;
 pub mod probe;
+pub mod progress;
 pub mod project;
 pub mod redm;
 pub mod save;
+pub mod zones;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -230,7 +232,7 @@ pub struct Editor {
     pause_map: Arc<pausemap::PauseMapData>,
     pause_map_saved: Arc<pausemap::PauseMapData>,
     /// The game's pause map tiles, read when first needed.
-    pause_tiles: std::sync::OnceLock<Arc<pausemap::Library>>,
+    pause_tiles: Arc<std::sync::OnceLock<Arc<pausemap::Library>>>,
     /// The fonts and pictures the pause map's marks are made with.
     pub pause_assets: pausemap::Assets,
 }
@@ -275,7 +277,7 @@ impl Editor {
             assets: Vec::new(),
             pause_map: Arc::default(),
             pause_map_saved: Arc::default(),
-            pause_tiles: std::sync::OnceLock::new(),
+            pause_tiles: Arc::default(),
             pause_assets,
         }
     }
@@ -973,6 +975,22 @@ impl Editor {
             self.assets.push(path.to_owned());
         }
         self.save_project_file()
+    }
+
+    /// Whether the project has an interior that one of its ymaps places: the
+    /// export bakes its light.
+    pub fn has_interior(&self) -> bool {
+        let types = self.types.values().filter(|t| t.in_project);
+        let mlos: HashSet<u32> = types
+            .flat_map(|t| interior::archetypes(&t.root).iter().flatten())
+            .filter(|a| a.bags("rooms").is_some())
+            .map(|a| a.hash("name"))
+            .collect();
+        let maps = self.maps.values().filter(|m| m.in_project && m.exists);
+        !mlos.is_empty()
+            && maps
+                .flat_map(|m| lod::entities(&m.root).iter().flatten())
+                .any(|e| placement::is_mlo_instance(e) && mlos.contains(&e.hash("archetypeName")))
     }
 
     /// Whether anything changed isn't saved (the files or the `.rfproj`).

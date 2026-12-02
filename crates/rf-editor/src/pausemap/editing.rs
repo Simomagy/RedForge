@@ -2,18 +2,38 @@
 //! (the `.rfproj`'s `pauseMap`), changed in undo steps like the files.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use rf_formats::rpf8::Rpf8FileSystem;
 use serde_json::Value;
 
 use super::export;
 use super::library::Library;
+use super::marks::Assets;
 use super::project::MapObject;
 use super::project_file::{self, PauseMapData};
 use crate::{DocKey, Editor, Project, Root};
 
 /// What the project calls the pause map's document.
 pub const DOC_NAME: &str = "Pause map";
+
+/// The pause map as drawn at a moment, with all that's needed to make its
+/// tiles.
+pub struct Drawing {
+    fs: Arc<Rpf8FileSystem>,
+    library: Arc<OnceLock<Arc<Library>>>,
+    map: Arc<PauseMapData>,
+    assets: Assets,
+}
+
+impl Drawing {
+    /// The edited tiles, and those where marks can't show.
+    pub fn tiles(&self) -> Result<(export::TileFiles, Vec<String>), String> {
+        let lib = self.library.get_or_init(|| Arc::new(Library::load(&self.fs)));
+        let (files, plan) = export::build(lib, &self.map.objects, &self.assets)?;
+        Ok((files, plan.skipped))
+    }
+}
 
 impl Editor {
     /// What's drawn on the pause map now.
@@ -99,12 +119,21 @@ impl Editor {
     /// The edited tiles for the RedM resource's `stream` (none when nothing's
     /// drawn), and the tiles where marks can't show.
     pub fn pause_map_export(&self) -> Result<(export::TileFiles, Vec<String>), String> {
-        if self.pause_map.objects.iter().all(MapObject::is_group) {
-            return Ok((Vec::new(), Vec::new()));
+        match self.pause_map_drawing() {
+            Some(d) => d.tiles(),
+            None => Ok((Vec::new(), Vec::new())),
         }
-        let lib = self.pause_tiles();
-        let (files, plan) = export::build(&lib, &self.pause_map.objects, &self.pause_assets)?;
-        Ok((files, plan.skipped))
+    }
+
+    /// What's drawn on the pause map, if anything, to make the tiles on
+    /// another thread.
+    pub fn pause_map_drawing(&self) -> Option<Drawing> {
+        (!self.pause_map.objects.iter().all(MapObject::is_group)).then(|| Drawing {
+            fs: self.fs.clone(),
+            library: self.pause_tiles.clone(),
+            map: self.pause_map.clone(),
+            assets: self.pause_assets.snapshot(),
+        })
     }
 
     /// Opens a Map Editor web app or Aether Cartography project into the

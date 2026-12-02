@@ -6,15 +6,24 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use rf_formats::formats::meta::fix_sollumz_ytyp;
 use rf_formats::hash::HashIndex;
+use rf_formats::rpf8::Rpf8FileSystem;
+use rf_game::GameData;
 
+use crate::Editor;
 use crate::amv;
 use crate::anim::AnimSource;
+use crate::grass::Terrain;
+use crate::pausemap::Drawing;
+use crate::prebake::{self, MapEdits};
+use crate::progress::Progress;
 use crate::project::{is_animation, is_game_file};
 
 /// RedM won't start a resource without it.
-const WARNING: &str = "rdr3_warning 'I acknowledge that this is a prerelease build of RedM, and I am aware my resources *will* become incompatible once RedM ships.'";
+pub(crate) const WARNING: &str = "rdr3_warning 'I acknowledge that this is a prerelease build of RedM, and I am aware my resources *will* become incompatible once RedM ships.'";
 
 /// The manifest's info lines.
 pub const INFO_KEYS: [&str; 3] = ["author", "description", "version"];
@@ -102,36 +111,54 @@ pub struct Exported {
     pub notes: Vec<String>,
 }
 
+/// A resource to write.
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    /// Its folder.
+    pub resource: PathBuf,
+    /// The project's files.
+    pub files: Vec<PathBuf>,
+    /// The manifest's info lines ([`INFO_KEYS`]).
+    pub info: BTreeMap<String, String>,
+    /// What the last export wrote in `stream`.
+    pub before: Vec<String>,
+    /// The number of the zone its interiors' volumes go in.
+    pub zone: u32,
+}
+
+/// `ground` gives the terrain around the interiors, for their light;
 /// `generated` are files made for the export (the pause map's tiles): name,
 /// bytes.
+///
+/// What takes long comes first, and can be stopped: nothing is written until
+/// it's all made.
 pub fn export(
-    resource: &Path,
-    files: &[PathBuf],
-    info: &BTreeMap<String, String>,
-    before: &[String],
-    zone: u32,
+    Request { resource, files, info, before, zone }: &Request,
     hashes: &HashIndex,
+    ground: &amv::GroundOf,
     generated: &[(String, Vec<u8>)],
+    progress: &Progress,
 ) -> Result<Exported, String> {
     let io = |e: std::io::Error, p: &Path| format!("{}: {e}", p.display());
     let stream = resource.join("stream");
-    std::fs::create_dir_all(&stream).map_err(|e| io(e, &stream))?;
     let mut done = Exported::default();
+    // The files for `stream`: those that don't go as they are, with their bytes.
+    let mut out: Vec<(String, Option<Vec<u8>>, &PathBuf)> = Vec::new();
     for f in files {
         let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if is_game_file(f) {
-            let to = stream.join(&name);
-            std::fs::copy(f, &to).map_err(|e| io(e, f))?;
-            done.written.push(name);
+        if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ytyp")) {
+            // One converted from Blender's XML elsewhere has its interiors'
+            // portals as no interior of the game has them.
+            let data = std::fs::read(f).map_err(|e| io(e, f))?;
+            out.push((name, Some(fix_sollumz_ytyp(data)), f));
+        } else if is_game_file(f) {
+            out.push((name, None, f));
         } else if is_animation(f) {
             // An animation being made goes as the dictionary the game plays.
             let text = std::fs::read_to_string(f).map_err(|e| io(e, f))?;
             let anim = AnimSource::from_json(&text).map_err(|e| format!("{name}: {e}"))?;
             let ycd = anim.bake().map_err(|e| format!("{name}: {e}"))?;
-            let baked = format!("{}.ycd", anim.dictionary);
-            let to = stream.join(&baked);
-            std::fs::write(&to, ycd).map_err(|e| io(e, &to))?;
-            done.written.push(baked);
+            out.push((format!("{}.ycd", anim.dictionary), Some(ycd), f));
         } else {
             done.skipped.push(name);
         }
@@ -139,9 +166,20 @@ pub fn export(
     // An interior with no ambient mask volume is lit as if outdoors, its metals
     // black by day: one is baked for each into zone `zone`, unless the project
     // has a zone of its own (a game zone edited doesn't count). And one with no
-    // reflection probe has nothing of
-    // its own for them to reflect.
-    let baked = amv::bake_project(files, zone, hashes);
+    // reflection probe has nothing of its own for them to reflect.
+    let baked = amv::bake_project(files, *zone, hashes, ground, progress);
+    progress.go_on()?;
+
+    progress.step("Writing the files", 1.0, 1.0);
+    std::fs::create_dir_all(&stream).map_err(|e| io(e, &stream))?;
+    for (name, data, from) in out {
+        let to = stream.join(&name);
+        match data {
+            Some(data) => std::fs::write(&to, data).map_err(|e| io(e, &to))?,
+            None => std::fs::copy(from, &to).map(|_| ()).map_err(|e| io(e, from))?,
+        }
+        done.written.push(name);
+    }
     if let Some(zone) = &baked.zone {
         for (ext, data) in [("ymt", &zone.ymt), ("ytd", &zone.ytd)] {
             let name = format!("{}.{ext}", amv::zone_name(zone.number));
@@ -238,9 +276,100 @@ pub fn export(
     Ok(done)
 }
 
+/// An export with all it needs of the editor, to be done on another thread.
+pub struct Job {
+    request: Request,
+    fs: Arc<Rpf8FileSystem>,
+    hashes: Arc<HashIndex>,
+    data: Arc<GameData>,
+    terrain: Terrain,
+    /// What's drawn on the pause map, whose tiles go too.
+    drawing: Option<Drawing>,
+    /// What changed in the prop batches, whose collision goes too.
+    batches: Vec<MapEdits>,
+}
+
+/// What a [`Job`] did.
+#[derive(Default)]
+pub struct Done {
+    pub exported: Exported,
+    /// How many pause map tiles were drawn, and those where what's drawn
+    /// doesn't show.
+    pub tiles: usize,
+    pub lost_tiles: Vec<String>,
+    /// The collision of the trees and rocks deleted and placed.
+    pub props: prebake::Collision,
+}
+
+impl Editor {
+    /// The export of the project's files as saved.
+    pub fn export_job(&self, request: Request) -> Job {
+        Job {
+            request,
+            fs: self.fs.clone(),
+            hashes: self.hashes.clone(),
+            data: self.data.clone(),
+            terrain: self.terrain(),
+            drawing: self.pause_map_drawing(),
+            batches: self.batch_edits(),
+        }
+    }
+}
+
+impl Job {
+    /// Does it, leaving a couple of cores to the app.
+    pub fn run(self, progress: &Progress) -> Result<Done, String> {
+        let cores = std::thread::available_parallelism().map_or(4, usize::from);
+        match rayon::ThreadPoolBuilder::new().num_threads(cores.saturating_sub(2).max(1)).build() {
+            Ok(pool) => pool.install(|| self.work(progress)),
+            Err(_) => self.work(progress),
+        }
+    }
+
+    fn work(&self, progress: &Progress) -> Result<Done, String> {
+        let mut done = Done::default();
+        let mut generated = Vec::new();
+        if let Some(drawing) = &self.drawing {
+            progress.step("The pause map's tiles", 0.0, 0.0);
+            let (tiles, lost) = drawing.tiles().map_err(|e| format!("The pause map's tiles: {e}"))?;
+            (done.tiles, done.lost_tiles) = (tiles.len(), lost);
+            generated.extend(tiles);
+            progress.go_on()?;
+        }
+        if !self.batches.is_empty() {
+            progress.step("The collision of trees and rocks", 0.0, 0.0);
+            done.props = prebake::collision(&self.fs, &self.hashes, &self.data, &self.batches)
+                .map_err(|e| format!("The collision of trees and rocks: {e}"))?;
+            generated.extend(done.props.files.iter().cloned());
+            progress.go_on()?;
+        }
+        let ground = |min, max| self.terrain.triangles(min, max);
+        done.exported = export(&self.request, &self.hashes, &ground, &generated, progress)?;
+        Ok(done)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With nothing around it and nothing made for it.
+    fn export(
+        resource: &Path,
+        files: &[PathBuf],
+        info: &BTreeMap<String, String>,
+        before: &[String],
+        zone: u32,
+    ) -> Result<Exported, String> {
+        let request = Request {
+            resource: resource.to_owned(),
+            files: files.to_vec(),
+            info: info.clone(),
+            before: before.to_vec(),
+            zone,
+        };
+        super::export(&request, &HashIndex::new(), &|_, _| Vec::new(), &[], &Progress::default())
+    }
 
     #[test]
     fn names() {
@@ -288,7 +417,14 @@ mod tests {
         std::fs::write(&files[2], Meta::new(Some(map)).save().unwrap()).unwrap();
 
         let res = dir.path().join("res/town");
-        let done = export(&res, &files, &BTreeMap::new(), &[], 184, &hashes, &[]).unwrap();
+        // Asked to stop, nothing is written.
+        let stopped = Progress::default();
+        stopped.stop();
+        let request = Request { resource: res.clone(), files: files.clone(), zone: 184, ..Default::default() };
+        let e = super::export(&request, &hashes, &|_, _| Vec::new(), &[], &stopped).unwrap_err();
+        assert!(e == crate::progress::STOPPED && !res.exists());
+
+        let done = export(&res, &files, &BTreeMap::new(), &[], 184).unwrap();
         assert_eq!((done.volumes, done.probes), (1, 1), "{:?}", done.notes);
         let zone = amv::zone_name(184);
         let probe = crate::probe::texture_name(amv::uuid_for(joaat("house"), 0), joaat("house"));
@@ -317,7 +453,7 @@ mod tests {
         let game_zone = dir.path().join("amv_zone_13.ymt");
         std::fs::write(&game_zone, b"x").unwrap();
         let with_game: Vec<PathBuf> = files.iter().cloned().chain([game_zone]).collect();
-        let kept = export(&res, &with_game, &BTreeMap::new(), &done.written, 184, &hashes, &[]).unwrap();
+        let kept = export(&res, &with_game, &BTreeMap::new(), &done.written, 184).unwrap();
         assert_eq!(kept.volumes, done.volumes);
         assert!(done.volumes > 0);
 
@@ -325,7 +461,7 @@ mod tests {
         let own = dir.path().join("amv_zone_200.ymt");
         std::fs::write(&own, b"x").unwrap();
         let all: Vec<PathBuf> = files.iter().cloned().chain([own]).collect();
-        let again = export(&res, &all, &BTreeMap::new(), &done.written, 184, &hashes, &[]).unwrap();
+        let again = export(&res, &all, &BTreeMap::new(), &done.written, 184).unwrap();
         assert_eq!((again.volumes, again.probes), (0, 1));
         assert_eq!(again.removed, [format!("{zone}.ymt"), format!("{zone}.ytd")]);
     }
@@ -342,7 +478,7 @@ mod tests {
         let res = dir.path().join("res/my_map");
         let mut info =
             BTreeMap::from([("author".to_string(), "Prysma".to_string()), ("version".into(), "1.0.0".into())]);
-        let done = export(&res, &files, &info, &[], amv::FIRST_FREE_ZONE, &HashIndex::new(), &[]).unwrap();
+        let done = export(&res, &files, &info, &[], amv::FIRST_FREE_ZONE).unwrap();
         assert_eq!(done.skipped, ["notes.txt"]);
         assert_eq!(done.written, ["a.ymap", "b.ytyp"]);
         assert!(res.join("stream/a.ymap").exists() && res.join("stream/b.ytyp").exists());
@@ -356,22 +492,13 @@ mod tests {
         std::fs::write(res.join("fxmanifest.lua"), text.clone() + "-- mine\r\n").unwrap();
         info.insert("version".into(), "1.1.0".into());
         std::fs::write(res.join("stream/mine.ydr"), b"x").unwrap();
-        let done = export(
-            &res,
-            &files[..1],
-            &info,
-            &["a.ymap".into(), "b.ytyp".into()],
-            amv::FIRST_FREE_ZONE,
-            &HashIndex::new(),
-            &[],
-        )
-        .unwrap();
+        let done = export(&res, &files[..1], &info, &["a.ymap".into(), "b.ytyp".into()], amv::FIRST_FREE_ZONE).unwrap();
         // b.ytyp left the project: it goes, with its DLC_ITYP_REQUEST; a file of the user's stays.
         assert_eq!(done.removed, ["b.ytyp"]);
         assert!(!res.join("stream/b.ytyp").exists() && res.join("stream/mine.ydr").exists());
         let without = std::fs::read_to_string(res.join("fxmanifest.lua")).unwrap();
         assert!(!without.contains("b.ytyp") && without.contains("-- mine"));
-        export(&res, &files, &info, &done.written, amv::FIRST_FREE_ZONE, &HashIndex::new(), &[]).unwrap();
+        export(&res, &files, &info, &done.written, amv::FIRST_FREE_ZONE).unwrap();
         let again = std::fs::read_to_string(res.join("fxmanifest.lua")).unwrap();
         assert!(again.contains("-- mine") && again.contains("version '1.1.0'") && !again.contains("1.0.0"));
         assert_eq!(again.matches("DLC_ITYP_REQUEST").count(), 1);
@@ -390,16 +517,7 @@ mod tests {
         let file = dir.path().join("wave.rfanim.json");
         std::fs::write(&file, anim.to_json()).unwrap();
         let res = dir.path().join("res");
-        let done = export(
-            &res,
-            std::slice::from_ref(&file),
-            &BTreeMap::new(),
-            &[],
-            amv::FIRST_FREE_ZONE,
-            &HashIndex::new(),
-            &[],
-        )
-        .unwrap();
+        let done = export(&res, std::slice::from_ref(&file), &BTreeMap::new(), &[], amv::FIRST_FREE_ZONE).unwrap();
         assert_eq!(done.written, ["my@wave.ycd"]);
         assert!(done.skipped.is_empty());
         assert_eq!(std::fs::read(res.join("stream/my@wave.ycd")).unwrap(), anim.bake().unwrap());
@@ -407,22 +525,14 @@ mod tests {
         // Its dictionary renamed: the one written before goes.
         anim.dictionary = "my@hello".into();
         std::fs::write(&file, anim.to_json()).unwrap();
-        let again = export(
-            &res,
-            std::slice::from_ref(&file),
-            &BTreeMap::new(),
-            &done.written,
-            amv::FIRST_FREE_ZONE,
-            &HashIndex::new(),
-            &[],
-        )
-        .unwrap();
+        let again =
+            export(&res, std::slice::from_ref(&file), &BTreeMap::new(), &done.written, amv::FIRST_FREE_ZONE).unwrap();
         assert_eq!((again.written, again.removed), (vec!["my@hello.ycd".to_string()], vec!["my@wave.ycd".to_string()]));
 
         // One that can't be baked stops the export, saying which.
         anim.bones.clear();
         std::fs::write(&file, anim.to_json()).unwrap();
-        let e = export(&res, &[file], &BTreeMap::new(), &[], amv::FIRST_FREE_ZONE, &HashIndex::new(), &[]).unwrap_err();
+        let e = export(&res, &[file], &BTreeMap::new(), &[], amv::FIRST_FREE_ZONE).unwrap_err();
         assert!(e.starts_with("wave.rfanim.json: "), "{e}");
     }
 }

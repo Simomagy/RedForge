@@ -10,10 +10,14 @@
 //!
 //! This bakes one: rays from every cell against the interior's own geometry,
 //! the fraction that get out above the horizon being what the cell sees of
-//! the sky.
+//! the sky. What gets out of it may still meet the other interiors beside it
+//! (a cellar's stairs lead into the church, not outdoors), or the ground over
+//! a cave: the game's caves see nothing at all of the sky, and their time
+//! cycles count on it, letting the exposure go up until what's left shows.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
@@ -33,6 +37,7 @@ use rf_formats::rsc8::{BlockMap, Rsc8Writer};
 use crate::interior::{self, Lighting};
 use crate::lod;
 use crate::placement::{Placement, is_mlo_instance};
+use crate::progress::Progress;
 
 /// The zone file's root class, `AMV__CAMVolumeListSaveData`.
 const ZONE_CLASS: u32 = 0x8A2D_8245;
@@ -70,6 +75,16 @@ impl Volume {
     /// The volume's space (the box being -half to half) to the world.
     pub fn to_world(&self) -> Mat4 {
         Mat4::from_rotation_translation(Quat::from_rotation_z(self.heading), self.centre)
+    }
+
+    /// The box around it in the world.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let to_world = self.to_world();
+        (0..8).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), k| {
+            let side = |bit: u32| if k >> bit & 1 == 1 { 1.0 } else { -1.0 };
+            let p = to_world.transform_point3(self.half * Vec3::new(side(0), side(1), side(2)));
+            (lo.min(p), hi.max(p))
+        })
     }
 
     /// A cell's centre, in the volume's space.
@@ -158,11 +173,23 @@ impl Mesh {
     /// The nearest thing hit from `origin` along `dir` within `reach`: how far,
     /// and which triangle (its place in the list the mesh was made from).
     pub fn nearest(&self, origin: Vec3, dir: Vec3, reach: f32) -> Option<(f32, u32)> {
+        self.first(origin, dir, reach).map(|(d, i)| (d, self.ids[i]))
+    }
+
+    /// Whether the nearest thing hit within `reach` is seen from its front.
+    fn faces(&self, origin: Vec3, dir: Vec3, reach: f32) -> Option<bool> {
+        let (_, i) = self.first(origin, dir, reach)?;
+        let t = &self.triangles[i];
+        Some((t[1] - t[0]).cross(t[2] - t[0]).dot(dir) < 0.0)
+    }
+
+    /// The nearest triangle hit, by its place in the tree's order.
+    fn first(&self, origin: Vec3, dir: Vec3, reach: f32) -> Option<(f32, usize)> {
         if self.nodes.is_empty() {
             return None;
         }
         let inv = dir.recip();
-        let mut best: Option<(f32, u32)> = None;
+        let mut best: Option<(f32, usize)> = None;
         let mut stack = [0u32; 64];
         let mut top = 1;
         while top > 0 {
@@ -186,7 +213,7 @@ impl Mesh {
                 if let Some(d) = hit(origin, dir, &self.triangles[i])
                     && d < best.map_or(reach, |b| b.0)
                 {
-                    best = Some((d, self.ids[i]));
+                    best = Some((d, i));
                 }
             }
         }
@@ -315,13 +342,22 @@ pub struct Baked {
 /// with its neighbours: left as they are they light the ceiling and the walls
 /// in bands, a layer of cells each. So they take what the cells indoors next
 /// to them have instead.
-pub fn bake(volume: &Volume, mesh: &Mesh, settings: &Settings) -> Baked {
+///
+/// `ground` is what's around it outdoors that hides the sky, the terrain: it
+/// makes nothing indoors, and a ray is followed much further against it.
+///
+/// Asked to stop, it ends soon with cells that mean nothing.
+pub fn bake(volume: &Volume, mesh: &Mesh, ground: &Mesh, settings: &Settings, progress: &Progress) -> Baked {
     let [nx, ny, nz] = volume.cells;
     let to_world = volume.to_world();
     let rays = settings.rays.max(1);
+    let done = AtomicUsize::new(0);
     let cells: Vec<(bool, [f32; 6])> = (0..nx * ny * nz)
         .into_par_iter()
         .map(|i| {
+            if progress.stopped() {
+                return (false, [0.0; 6]);
+            }
             let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
             let origin = to_world.transform_point3(volume.cell_centre(x, y, z));
             // The same pattern of rays turned differently for each cell, so that
@@ -338,44 +374,74 @@ pub fn bake(volume: &Volume, mesh: &Mesh, settings: &Settings) -> Baked {
                         let dir = side * (r * angle.cos()) + up * (r * angle.sin()) + axis * (1.0 - u).sqrt();
                         // The sky is above the horizon: a ray that gets out downwards
                         // meets the ground, which isn't among the triangles.
-                        dir.z > 0.0 && !mesh.blocked(origin, dir, settings.reach)
+                        dir.z > 0.0
+                            && !mesh.blocked(origin, dir, settings.reach)
+                            && !ground.blocked(origin, dir, GROUND_REACH)
                     })
                     .count();
                 open as f32 / rays as f32
             });
-            (indoors(mesh, origin, settings.reach), seen)
+            let indoors = indoors(mesh, origin, settings.reach);
+            progress.of(done.fetch_add(1, Relaxed) + 1, (nx * ny * nz) as usize);
+            (indoors, seen)
         })
         .collect();
     let mut values: Vec<[f32; 6]> = cells.iter().map(|c| c.1).collect();
     let indoors: Vec<bool> = cells.iter().map(|c| c.0).collect();
-    spread_indoors(volume.cells, &mut values, indoors);
+    spread_indoors(volume.cells, &mut values, indoors.clone());
     // The rays' noise, cell to cell.
     smooth(volume.cells, &mut values);
     if settings.bounce > 0.0 && !values.is_empty() {
         // What comes back off the walls is the same from every side: half of it
-        // what the cells around have, spread wide, and half what the whole
-        // interior has, which is what reaches under the roof and into the corners
-        // that see no window.
+        // what the cells around have, spread wide, and half what the rooms around
+        // have, which is what reaches under the roof and into the corners that
+        // see no window; but not down a mine.
         let mut around: Vec<[f32; 6]> = values.iter().map(|v| [v.iter().sum::<f32>() / 6.0; 6]).collect();
-        let everywhere = around.iter().map(|a| a[0]).sum::<f32>() / around.len() as f32;
+        let cell = (volume.half * 2.0 / Vec3::new(nx as f32, ny as f32, nz as f32)).element_sum() / 3.0;
+        let mut rooms = around.clone();
+        through_rooms(volume.cells, &mut rooms, &indoors, (ROOMS / cell.max(0.1)).powi(2) as usize);
+        spread_indoors(volume.cells, &mut rooms, indoors);
         for _ in 0..6 {
             smooth(volume.cells, &mut around);
         }
-        for (v, a) in values.iter_mut().zip(&around) {
-            let back = settings.bounce * 0.5 * (a[0] + everywhere);
+        for ((v, a), room) in values.iter_mut().zip(&around).zip(&rooms) {
+            let back = settings.bounce * 0.5 * (a[0] + room[0]);
             *v = v.map(|seen| (seen + back).min(1.0));
         }
     }
     Baked { cells: volume.cells, values }
 }
 
+/// How far from a volume another interior's walls are in its light's way, and
+/// how far around it the terrain is.
+const BESIDE: f32 = 60.0;
+const AROUND: Vec3 = Vec3::new(250.0, 250.0, 300.0);
+/// How far the ground is looked for over a cell.
+pub const GROUND_REACH: f32 = 400.0;
+
 /// Whether a point is inside the building: with something over it and
-/// something under it. (A little off the vertical too, so that a gap between
-/// two boards doesn't count as the sky.)
+/// something under it, and not behind the walls: between a cave's chambers, in
+/// the rock, there's a chamber over and one under, but what's seen of them is
+/// their back. (A little off the vertical too, so that a gap between two
+/// boards doesn't count as the sky.)
 pub(crate) fn indoors(mesh: &Mesh, at: Vec3, reach: f32) -> bool {
     let lean = [Vec3::ZERO, Vec3::new(0.08, 0.0, 0.0), Vec3::new(-0.04, 0.07, 0.0), Vec3::new(-0.04, -0.07, 0.0)];
     let covered = |way: Vec3| lean.iter().filter(|l| mesh.blocked(at, (way + **l).normalize(), reach)).count() >= 3;
-    covered(Vec3::Z) && covered(Vec3::NEG_Z)
+    covered(Vec3::Z) && covered(Vec3::NEG_Z) && !behind(mesh, at, reach)
+}
+
+/// Whether most of what's seen from a point, all around, is seen from behind.
+fn behind(mesh: &Mesh, at: Vec3, reach: f32) -> bool {
+    const RAYS: u32 = 48;
+    let golden = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    let seen = (0..RAYS).filter_map(|k| {
+        let z = 1.0 - (2 * k + 1) as f32 / RAYS as f32;
+        let (sin, cos) = (k as f32 * golden).sin_cos();
+        let r = (1.0 - z * z).sqrt();
+        mesh.faces(at, Vec3::new(r * cos, r * sin, z), reach)
+    });
+    let (front, back) = seen.fold((0, 0), |(f, b), front| if front { (f + 1, b) } else { (f, b + 1) });
+    back > front
 }
 
 /// The six cells next to cell `i`.
@@ -421,6 +487,27 @@ fn spread_indoors(cells: [u32; 3], values: &mut [[f32; 6]], mut known: Vec<bool>
             values[i] = v;
             known[i] = true;
         }
+    }
+}
+
+/// How far light gets from room to room, off the walls, in metres.
+const ROOMS: f32 = 8.0;
+
+/// Spreads the cells indoors into one another, `steps` times: from each to
+/// those next to it, so through the doors and not the walls.
+fn through_rooms(cells: [u32; 3], values: &mut Vec<[f32; 6]>, indoors: &[bool], steps: usize) {
+    for _ in 0..steps.min(400) {
+        *values = (0..values.len())
+            .into_par_iter()
+            .map(|i| {
+                let (mut sum, mut n) = (0.0, 0.0);
+                for j in neighbours(cells, i).filter(|j| indoors[i] && indoors[*j]) {
+                    sum += values[j][0];
+                    n += 1.0;
+                }
+                if n > 0.0 { [0.25 * values[i][0] + 0.75 * sum / n; 6] } else { values[i] }
+            })
+            .collect();
     }
 }
 
@@ -625,6 +712,9 @@ pub(crate) fn is_proxy(path: &Path, flags: u32) -> bool {
         || ["shadowproxy", "shadow_proxy", "ref_proxy", "refproxy", "lightbox"].iter().any(|p| name.contains(p))
 }
 
+/// What gives the terrain's triangles around a box of the world.
+pub type GroundOf<'a> = dyn Fn(Vec3, Vec3) -> Vec<[Vec3; 3]> + 'a;
+
 /// Triangles in the world's space, and the models they are of with how many each gave.
 pub type Occluders = (Vec<[Vec3; 3]>, Vec<(PathBuf, usize)>);
 
@@ -742,6 +832,30 @@ pub fn lighting_notes(name: &str, l: &Lighting) -> Vec<String> {
     notes
 }
 
+/// How wide an interior's cells are, in metres.
+const CELL: f32 = 0.5;
+/// How long a probe takes to draw, in a volume's cells.
+const PROBE_WORK: f32 = 130_000.0;
+
+/// What a bake has to do, to tell how far it is.
+struct Work {
+    whole: f32,
+    done: f32,
+}
+
+impl Work {
+    fn new(cells: f32, probes: usize) -> Self {
+        Self { whole: (cells + probes as f32 * PROBE_WORK).max(1.0), done: 0.0 }
+    }
+
+    /// The next thing, and how much of it there is.
+    fn step(&mut self, progress: &Progress, text: String, work: f32) {
+        let from = self.done / self.whole;
+        self.done += work;
+        progress.step(text, from, self.done / self.whole);
+    }
+}
+
 /// What a project's interiors need to be lit as the game's own are, for each
 /// interior its ytyps have and its ymaps place, from its models:
 ///
@@ -751,7 +865,16 @@ pub fn lighting_notes(name: &str, l: &Lighting) -> Vec<String> {
 ///   among its files (it has seen to it): one numbered after the game's,
 ///   since a game zone edited (0 to [`LAST_GAME_ZONE`]) is about the game's
 ///   buildings.
-pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> ProjectBake {
+///
+/// `ground` gives the terrain's triangles around a box. Asked to stop, it
+/// returns what it had so far.
+pub fn bake_project(
+    files: &[PathBuf],
+    number: u32,
+    hashes: &HashIndex,
+    ground: &GroundOf,
+    progress: &Progress,
+) -> ProjectBake {
     let of_kind =
         |ext: &'static str| files.iter().filter(move |f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)));
     let read = |f: &PathBuf| Some((f.clone(), Meta::read(&std::fs::read(f).ok()?).ok()?.root?));
@@ -762,9 +885,22 @@ pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> Proje
 
     // The probes first: what is said of an interior's lighting below is with them in.
     let mut probes: HashMap<u32, DataBag> = HashMap::new();
-    for interior in placed(&ytyps, &maps).iter().filter(|i| !crate::probe::has_probe(i.mlo)) {
+    let all = placed(&ytyps, &maps);
+    let own_zone = files.iter().any(|f| crate::zones::own_number(f).is_some());
+    // How long each thing takes, next to the others: of the probes, the pixels,
+    // and of the volumes, the cells.
+    let of_volumes: Vec<f32> = match own_zone {
+        true => vec![0.0; all.len()],
+        false => all.iter().map(|i| i.volume(CELL).map_or(0.0, |v| v.cells.iter().product::<u32>() as f32)).collect(),
+    };
+    let mut work = Work::new(of_volumes.iter().sum(), all.iter().filter(|i| !crate::probe::has_probe(i.mlo)).count());
+    for interior in all.iter().filter(|i| !crate::probe::has_probe(i.mlo)) {
         let name = hashes.name(interior.name());
-        match crate::probe::bake_interior(interior, &models, hashes) {
+        work.step(progress, format!("Reflections of {name}"), PROBE_WORK);
+        if progress.stopped() {
+            return out;
+        }
+        match crate::probe::bake_interior(interior, &models, hashes, progress) {
             Ok(Some(baked)) => {
                 probes.insert(interior.name(), baked.data);
                 out.textures.extend(baked.dictionaries);
@@ -784,6 +920,7 @@ pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> Proje
             }
         }
         if changed {
+            rf_formats::formats::meta::fix_sollumz_interiors(ytyp);
             match Meta::new(Some(ytyp.clone())).save() {
                 Ok(data) => out.ytyps.push((path.clone(), data)),
                 Err(e) => out.notes.push(format!("{}: {e}", path.display())),
@@ -792,20 +929,28 @@ pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> Proje
     }
 
     let interiors = placed(&ytyps, &maps);
-    let own_zone = files.iter().filter_map(|f| crate::amvzone::zone_number(f)).any(|n| n > LAST_GAME_ZONE);
     let (mut items, mut textures) = (Vec::new(), Vec::new());
+    // Each one's models: they're in the way of the light of the ones beside too.
+    let shells: Vec<Result<Vec<[Vec3; 3]>, String>> = match own_zone {
+        true => Vec::new(),
+        false => interiors.iter().map(|i| i.occluders(&models, hashes).map(|(t, _)| t)).collect(),
+    };
     for (index, interior) in interiors.iter().enumerate() {
         let name = hashes.name(interior.name());
         out.notes.extend(lighting_notes(&name, &interior::lighting(interior.mlo)));
         if own_zone {
             continue;
         }
-        let Some(volume) = interior.volume(0.5) else {
+        if progress.stopped() {
+            return out;
+        }
+        work.step(progress, format!("Daylight in {name}"), of_volumes[index]);
+        let Some(volume) = interior.volume(CELL) else {
             out.notes.push(format!("{name}: no ambient mask volume, its first room has no size"));
             continue;
         };
-        let triangles = match interior.occluders(&models, hashes) {
-            Ok((triangles, _)) if !triangles.is_empty() => triangles,
+        let mut triangles = match &shells[index] {
+            Ok(triangles) if !triangles.is_empty() => triangles.clone(),
             Ok(_) => {
                 out.notes.push(format!("{name}: no ambient mask volume, none of its models is in the project"));
                 continue;
@@ -817,7 +962,13 @@ pub fn bake_project(files: &[PathBuf], number: u32, hashes: &HashIndex) -> Proje
         };
         let uuid = uuid_for(interior.name(), index as u32);
         let Some(item) = zone_item(&volume, uuid) else { continue };
-        let baked = bake(&volume, &Mesh::new(triangles), &Settings::default());
+        let (min, max) = volume.bounds();
+        let near = |t: &&[Vec3; 3]| t.iter().any(|p| p.cmpge(min - BESIDE).all() && p.cmple(max + BESIDE).all());
+        for other in (0..shells.len()).filter(|o| *o != index).filter_map(|o| shells[o].as_ref().ok()) {
+            triangles.extend(other.iter().filter(near));
+        }
+        let ground = Mesh::new(ground(min - AROUND, max + AROUND));
+        let baked = bake(&volume, &Mesh::new(triangles), &ground, &Settings::default(), progress);
         items.push(item);
         textures.extend(baked.textures(uuid));
     }
@@ -868,7 +1019,13 @@ mod tests {
         let volume =
             Volume { centre: Vec3::new(0.0, 0.0, 1.5), half: Vec3::new(1.0, 1.0, 1.2), heading: 0.0, cells: [2, 2, 4] };
         // As the rays give it: no light off the walls.
-        let baked = bake(&volume, &open_box(), &Settings { bounce: 0.0, ..Default::default() });
+        let baked = bake(
+            &volume,
+            &open_box(),
+            &Mesh::new(Vec::new()),
+            &Settings { bounce: 0.0, ..Default::default() },
+            &Progress::default(),
+        );
         assert_eq!(baked.values.len(), 16);
         for cell in &baked.values {
             // Down: the floor. Up: the opening, and the walls around it.
@@ -881,7 +1038,7 @@ mod tests {
         assert!(baked.values[12][4] > baked.values[0][4]);
         assert!(baked.values[12][0] > baked.values[0][0]);
         // Off the walls it comes from every side, downwards too.
-        let lit = bake(&volume, &open_box(), &Settings::default());
+        let lit = bake(&volume, &open_box(), &Mesh::new(Vec::new()), &Settings::default(), &Progress::default());
         assert!(lit.values[0][5] > 0.0 && lit.values[0][4] > baked.values[0][4]);
     }
 
@@ -899,8 +1056,63 @@ mod tests {
         let above = volume.to_world().transform_point3(volume.cell_centre(2, 2, 3));
         assert!(!mesh.blocked(above, Vec3::Z, 60.0) && !indoors(&mesh, above, 60.0));
         assert!(indoors(&mesh, Vec3::new(0.5, 0.5, 1.5), 60.0));
-        let baked = bake(&volume, &mesh, &Settings::default());
+        let baked = bake(&volume, &mesh, &Mesh::new(Vec::new()), &Settings::default(), &Progress::default());
         assert!(baked.values.iter().flatten().all(|v| *v == 0.0));
+    }
+
+    /// A chamber: a box's six sides, seen from in it.
+    fn chamber(lo: Vec3, hi: Vec3) -> Vec<[Vec3; 3]> {
+        let p = |k: u32| Vec3::select(glam::BVec3::new(k & 1 > 0, k & 2 > 0, k & 4 > 0), hi, lo);
+        let mut out = Vec::new();
+        for [a, b, c, d] in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
+            for t in [[p(a), p(b), p(c)], [p(a), p(c), p(d)]] {
+                let inwards = (t[1] - t[0]).cross(t[2] - t[0]).dot((lo + hi) * 0.5 - t[0]) > 0.0;
+                out.push(if inwards { t } else { [t[0], t[2], t[1]] });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_rock_between_chambers_is_not_indoors() {
+        let v = Vec3::new;
+        // One over the other, three metres of rock between them.
+        let mut triangles = chamber(v(-3.0, -3.0, 0.0), v(3.0, 3.0, 3.0));
+        triangles.extend(chamber(v(-3.0, -3.0, 6.0), v(3.0, 3.0, 9.0)));
+        let mesh = Mesh::new(triangles);
+        let reach = Settings::default().reach;
+        assert!(indoors(&mesh, v(0.2, 0.1, 1.5), reach) && indoors(&mesh, v(0.2, 0.1, 7.5), reach));
+        assert!(!indoors(&mesh, v(0.2, 0.1, 4.5), reach));
+        // What's seen of the sky there, past the chambers' sides, doesn't get in them.
+        let volume = Volume { centre: v(0.0, 0.0, 4.5), half: v(4.0, 4.0, 4.5), heading: 0.0, cells: [8, 8, 9] };
+        let baked = bake(&volume, &mesh, &Mesh::new(Vec::new()), &Settings::default(), &Progress::default());
+        assert!(baked.values.iter().flatten().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn the_ground_hides_the_sky_and_makes_nothing_indoors() {
+        let v = Vec3::new;
+        let volume = Volume { centre: v(0.0, 0.0, 1.5), half: v(1.0, 1.0, 1.2), heading: 0.0, cells: [2, 2, 4] };
+        let open = bake(&volume, &open_box(), &Mesh::new(Vec::new()), &Settings::default(), &Progress::default());
+        assert!(open.values.iter().all(|c| c[4] > 0.0));
+        // A hill over it, further than the walls are looked for.
+        let (s, h) = (4000.0, 80.0);
+        let hill = Mesh::new(vec![[v(-s, -s, h), v(s, -s, h), v(0.0, s, h)]]);
+        let under = bake(&volume, &open_box(), &hill, &Settings::default(), &Progress::default());
+        let seen = |b: &Baked| b.values.iter().map(|c| c[4]).sum::<f32>();
+        assert!(seen(&under) < 0.05 * seen(&open), "{} {}", seen(&under), seen(&open));
+    }
+
+    #[test]
+    fn light_off_the_walls_stays_in_the_rooms_near() {
+        // Eight rooms in a row, the first one lit, with a wall after the fifth.
+        let cells = [8, 1, 1];
+        let mut values = vec![[0.0; 6]; 8];
+        values[0] = [1.0; 6];
+        let indoors = [true, true, true, true, true, false, true, true];
+        through_rooms(cells, &mut values, &indoors, 6);
+        assert!(values[0][0] > values[2][0] && values[2][0] > values[4][0] && values[4][0] > 0.0, "{values:?}");
+        assert!(values[6][0] == 0.0 && values[7][0] == 0.0);
     }
 
     #[test]

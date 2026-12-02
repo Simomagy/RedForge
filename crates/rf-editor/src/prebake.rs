@@ -557,6 +557,11 @@ impl crate::Editor {
     /// [`collision`]), against the game's ymaps: what the export streams
     /// with them.
     pub fn batch_collision(&self) -> Result<Collision, String> {
+        collision(&self.fs, &self.hashes, &self.data, &self.batch_edits())
+    }
+
+    /// What changed in the project's prop batches.
+    pub fn batch_edits(&self) -> Vec<MapEdits> {
         let mut edits = Vec::new();
         for m in self.maps.values().filter(|m| m.in_project && m.exists) {
             let now = instances(&m.root);
@@ -574,7 +579,7 @@ impl crate::Editor {
                 edits.push(MapEdits { map: m.file_name.clone(), deleted, added });
             }
         }
-        collision(&self.fs, &self.hashes, &self.data, &edits)
+        edits
     }
 }
 

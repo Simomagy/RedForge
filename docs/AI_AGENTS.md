@@ -248,8 +248,20 @@ verified:
 
   The ydr models next to the ytyp and the ymap are found by themselves;
   others go after the ytyp. AMV zones: the game's own are 0 to 182, and a
-  streamed `amv_zone_N` replaces the whole zone N. Use 183 (the default),
-  then 184 for a second resource on the same server: zone 212 didn't load.
+  streamed `amv_zone_N` replaces the whole zone N. The game loads them up to
+  the first number missing: 183 (the default), then 184 for a second resource
+  on the same server... With one missing, every interior after it is lit as
+  outdoors by day, whatever its time cycle. `rf amv-zones <resources folder>`
+  lists the numbers in use and writes `000_redforge_amv_zones`, a resource with
+  an empty zone for each of 183 to 250, which the maps' own replace.
+  **Two streamed files of the same name**: RedM uses the one of the resource
+  whose name comes last in the alphabet, whatever the order in `server.cfg`
+  (seen with these zones, and in its source). So keep that resource's name.
+  **Underground** use `rf amv-project <project.rfproj or stream folder> --zone
+  N -o stream/`, what the app's export does: it counts the other interiors of
+  the project and the game's terrain as in the light's way, which `amv-bake`
+  doesn't. A time cycle can't darken a cave: the interiors' only set the
+  artificial ambient, and what's seen of the sky comes on top.
   `amv-bake` also reports rooms without a time cycle or probe, and entities
   without flags 0x180000.
 - **Trees and rocks' collision**: the game's trees, big rocks and logs are

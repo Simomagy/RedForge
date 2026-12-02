@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use glam::{Mat4, Vec2, Vec3};
 use rayon::prelude::*;
@@ -39,6 +40,7 @@ use rf_formats::rsc8::{BlockMap, Rsc8Writer};
 use crate::amv::{Mesh, Placed, is_proxy};
 use crate::lod;
 use crate::placement::{Placement, is_mlo_instance};
+use crate::progress::Progress;
 
 /// The sizes a probe comes in, with what its dictionary's name ends in.
 pub const SIZES: [(u32, &str); 4] = [(1024, "_ul"), (512, "_hi"), (256, ""), (128, "_lo")];
@@ -259,7 +261,7 @@ impl Scene {
 }
 
 /// What a pixel of a probe shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sample {
     /// The colour of what is seen, as its texture has it.
     pub colour: [u8; 3],
@@ -357,14 +359,23 @@ pub struct Drawn {
     pub faces: Vec<Vec<Sample>>,
 }
 
-/// Draws the probe at `origin`, `size` pixels a side.
-pub fn draw(scene: &Scene, origin: Vec3, size: u32) -> Drawn {
+/// Draws the probe at `origin`, `size` pixels a side. Asked to stop, it ends
+/// soon with pixels that mean nothing.
+pub fn draw(scene: &Scene, origin: Vec3, size: u32, progress: &Progress) -> Drawn {
+    let (done, rows) = (AtomicUsize::new(0), FACES.len() * size as usize);
     let faces = FACES
         .iter()
         .map(|[forward, right, up]| {
             (0..size * size)
                 .into_par_iter()
                 .map(|i| {
+                    if progress.stopped() {
+                        return Sample::default();
+                    }
+                    // A row's worth at a time.
+                    if i % size == 0 {
+                        progress.of(done.fetch_add(1, Relaxed) + 1, rows);
+                    }
                     let at = |p: u32| (p as f32 + 0.5) / size as f32 * 2.0 - 1.0;
                     let dir = (*forward + *right * at(i % size) - *up * at(i / size)).normalize();
                     look(scene, origin, dir, REACH)
@@ -569,6 +580,7 @@ pub fn bake_interior(
     interior: &Placed,
     files: &HashMap<u32, PathBuf>,
     hashes: &HashIndex,
+    progress: &Progress,
 ) -> Result<Option<Baked>, String> {
     let Some(whole) = interior.mlo.bags("rooms").and_then(|r| r.iter().flatten().next()) else { return Ok(None) };
     let (min, max) = (Vec3::from(whole.vec3("bbMin")), Vec3::from(whole.vec3("bbMax")));
@@ -599,7 +611,7 @@ pub fn bake_interior(
     let guid = crate::amv::uuid_for(interior.name(), 0);
     let name = texture_name(guid, interior.name());
     let Some(data) = probe_data(min, max, from - middle, guid) else { return Ok(None) };
-    let mut drawn = draw(&scene, to_world(from), SIZES[0].0);
+    let mut drawn = draw(&scene, to_world(from), SIZES[0].0, progress);
     let mut dictionaries = Vec::new();
     for (size, suffix) in SIZES {
         while drawn.size > size {

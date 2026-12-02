@@ -2,15 +2,17 @@
 //! the editor), saving them, and exporting them as a RedM resource, as the
 //! C# RedForge's Project pane does.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
-use rf_editor::{DocKey, Editor, ProjectEntry, redm};
+use rf_editor::progress::STOPPED;
+use rf_editor::{DocKey, Editor, ProjectEntry, redm, zones};
 use rf_formats::formats::{self, Kind, XmlContext, externals_folder};
 use rf_formats::hash::HashIndex;
 
+use crate::exporting::Exporting;
 use crate::settings::Settings;
 use crate::theme::{self, icon};
 
@@ -209,6 +211,11 @@ pub struct ProjectPane {
     /// The project's files that aren't there, and when that was looked at.
     missing: HashSet<PathBuf>,
     checked: Option<Instant>,
+    /// The export going on.
+    exporting: Option<Exporting>,
+    /// What to do once it's done: it was asked for meanwhile, or it's what the
+    /// project was saved for.
+    after_export: Option<Pending>,
 }
 
 #[derive(Default, Clone)]
@@ -247,7 +254,58 @@ impl ProjectPane {
         self.keep_target(editor);
         self.autosave(editor);
         self.restore_ui(ctx, editor);
+        if self.exporting.is_some() {
+            return self.exporting_ui(ctx, editor, settings);
+        }
         self.confirm_ui(ctx, editor, settings)
+    }
+
+    /// The export going on: its window, then what it did, and what waited for
+    /// it (not when it failed: that's to be seen).
+    fn exporting_ui(&mut self, ctx: &egui::Context, editor: &mut Editor, settings: &mut Settings) -> Option<Ask> {
+        let exporting = self.exporting.as_ref()?;
+        let Some(result) = exporting.poll() else {
+            exporting.ui(ctx);
+            return None;
+        };
+        let exporting = self.exporting.take()?;
+        let after = self.after_export.take();
+        match result {
+            Ok(done) => self.exported(editor, &exporting, done),
+            Err(e) if e == STOPPED => {
+                let text = format!("Export stopped: {} is as it was", exporting.name);
+                self.status = Some(text.clone());
+                self.toast = Some((text, false));
+            }
+            Err(e) => {
+                self.fail(format!("The export failed: {e}"));
+                return None;
+            }
+        }
+        // Something changed meanwhile (from Blender): that's asked about.
+        if editor.has_unsaved() {
+            self.confirm = after;
+            return None;
+        }
+        self.go(after?, editor, settings)
+    }
+
+    /// Whether an export is going on: nothing else is done with the project
+    /// meanwhile.
+    pub fn is_exporting(&self) -> bool {
+        self.exporting.is_some()
+    }
+
+    /// Does what was asked about.
+    fn go(&mut self, pending: Pending, editor: &mut Editor, settings: &mut Settings) -> Option<Ask> {
+        match pending {
+            Pending::Open(file) => self.open(editor, settings, &file),
+            Pending::Close => self.close(editor, settings),
+            Pending::New => self.new_project(editor, settings),
+            Pending::Remove(e) => self.remove(editor, &e),
+            Pending::App(what) => return Some(what),
+        }
+        None
     }
 
     /// Every couple of minutes while files have unsaved changes: them, where
@@ -369,7 +427,10 @@ impl ProjectPane {
 
     /// Asks before `what`, as files have unsaved changes.
     pub fn ask(&mut self, what: Ask) {
-        self.confirm = Some(Pending::App(what));
+        match self.exporting {
+            Some(_) => self.after_export = Some(Pending::App(what)),
+            None => self.confirm = Some(Pending::App(what)),
+        }
     }
 
     /// A project opened from outside RedForge: the open project closes, if
@@ -378,6 +439,8 @@ impl ProjectPane {
         let open = editor.project.as_ref().and_then(|p| p.file.clone());
         if open.as_deref().is_some_and(|f| same_file(f, &file)) {
             self.status = Some(format!("{} is open already", file_name(&file)));
+        } else if self.exporting.is_some() {
+            self.after_export = Some(Pending::Open(file));
         } else if editor.project.is_some() || editor.has_unsaved() {
             self.confirm = Some(Pending::Open(file));
         } else {
@@ -774,9 +837,9 @@ impl ProjectPane {
         }
     }
 
-    /// Whether a question waits for an answer.
+    /// Whether a question waits for an answer, or an export is going on.
     pub fn asking(&self) -> bool {
-        self.confirm.is_some()
+        self.confirm.is_some() || self.exporting.is_some()
     }
 
     /// Export (File's, Ctrl+E): saves first, and exports as the RedM
@@ -1042,15 +1105,12 @@ impl ProjectPane {
             // "Don't save": the changes are let go, autosaved ones too.
             self.clear_autosave(editor);
         }
-        match pending {
-            Some(Pending::Open(file)) => self.open(editor, settings, &file),
-            Some(Pending::Close) => self.close(editor, settings),
-            Some(Pending::New) => self.new_project(editor, settings),
-            Some(Pending::Remove(e)) => self.remove(editor, &e),
-            Some(Pending::App(what)) => return Some(what),
-            None => {}
+        // Saving exports too, if the project says so: first that.
+        if self.exporting.is_some() {
+            self.after_export = pending;
+            return None;
         }
-        None
+        self.go(pending?, editor, settings)
     }
 
     /// The export form, filled the first time from the project (and an
@@ -1068,7 +1128,8 @@ impl ProjectPane {
                 author: info("author").unwrap_or_else(|| settings.get(AUTHOR).unwrap_or_default().into()),
                 version: info("version").unwrap_or_else(|| "1.0.0".into()),
                 description: info("description").unwrap_or_default(),
-                amv_zone: get(AMV_ZONE).unwrap_or_else(|| rf_editor::amv::FIRST_FREE_ZONE.to_string()),
+                amv_zone: get(AMV_ZONE)
+                    .unwrap_or_else(|| zones::zones_in(Path::new(&folder)).number_for(&resource).to_string()),
                 resource,
                 folder,
             }
@@ -1077,12 +1138,15 @@ impl ProjectPane {
 
     /// Exporting as a RedM resource; the choices are kept in the project.
     fn export_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
+        let mut filled = None;
         egui::CollapsingHeader::new("RedM resource").default_open(false).show(ui, |ui| {
             let Some(form) = self.form(editor, settings) else {
                 ui.label(RichText::new("Make or open a project first.").weak());
                 return;
             };
             let Some(project) = &editor.project else { return };
+            let has_interior = editor.has_interior();
+            let own_zone = project.items().iter().find_map(|f| zones::own_number(f));
             egui::Grid::new("redm-export").num_columns(2).show(ui, |ui| {
                 ui.label("Resource name");
                 ui.text_edit_singleline(&mut form.resource);
@@ -1107,13 +1171,48 @@ impl ProjectPane {
                 ui.label("Description");
                 ui.text_edit_singleline(&mut form.description);
                 ui.end_row();
-                ui.label("Ambient zone");
-                ui.add(egui::TextEdit::singleline(&mut form.amv_zone).desired_width(60.0)).on_hover_text(
-                    "The number of the amv_zone file the export bakes for the project's interiors (without one \
-                     their metals are black by day). The game's own are 0 to 182, and it loads those after them \
-                     only with none missing: 183 for the first resource on a server, 184 for the second...",
-                );
-                ui.end_row();
+                // The light of the project's interiors.
+                if has_interior {
+                    ui.label("Ambient zone");
+                    match own_zone {
+                        Some(n) => {
+                            ui.label(RichText::new(format!("{n}, the project's own")).weak()).on_hover_text(
+                                "The project has an amv_zone file of its own: the export bakes none.",
+                            );
+                        }
+                        None => {
+                            ui.add(egui::TextEdit::singleline(&mut form.amv_zone).desired_width(60.0)).on_hover_text(
+                                "The number of the amv_zone file the export bakes for the project's interiors (without one \
+                                 they are lit as outdoors by day, caves too, and their metals are black). The game's own are \
+                                 0 to 182, and it loads those after them only up to the first one missing: 183 for the first \
+                                 resource on a server, 184 for the second...",
+                            );
+                        }
+                    }
+                    ui.end_row();
+                    ui.label("");
+                    let fill = ui.button("Fill the gaps").on_hover_text(format!(
+                        "Writes the resource {} in the resources folder, with an empty zone for each number from {} \
+                         to {}. The maps' own replace them, and none is missing whatever maps the server has. Keep \
+                         its name: it has to come before the maps' in the alphabet.",
+                        zones::FILLER,
+                        rf_editor::amv::FIRST_FREE_ZONE,
+                        zones::FILLED_TO
+                    ));
+                    if fill.clicked() {
+                        filled = Some(match Path::new(&form.folder).is_dir() {
+                            true => zones::write_filler(Path::new(&form.folder)).map(|to| {
+                                format!(
+                                    "Wrote {}: add `ensure {}` to server.cfg and restart the server",
+                                    to.display(),
+                                    zones::FILLER
+                                )
+                            }),
+                            false => Err("Choose the resources folder first".into()),
+                        });
+                    }
+                    ui.end_row();
+                }
             });
             let mut on_save = project.export.get("onSave").is_some_and(|v| v == "true");
             let on_save_changed = ui.checkbox(&mut on_save, "Export when saving").changed();
@@ -1129,6 +1228,14 @@ impl ProjectPane {
             if on_save_changed && let Some(p) = &mut editor.project {
                 p.export.insert("onSave".into(), on_save.to_string());
                 let _ = editor.save_project_file();
+            }
+            match filled {
+                Some(Ok(text)) => {
+                    self.status = Some(text.clone());
+                    self.toast = Some((text, false));
+                }
+                Some(Err(e)) => self.fail(e),
+                None => {}
             }
             if export {
                 self.export(editor, settings, false);
@@ -1157,7 +1264,8 @@ impl ProjectPane {
         };
         if !after_save && editor.has_unsaved() {
             self.save_all(editor, settings);
-            if editor.has_unsaved() {
+            // Not saved; or saving exports already.
+            if editor.has_unsaved() || self.exporting.is_some() {
                 return;
             }
         }
@@ -1184,23 +1292,6 @@ impl ProjectPane {
             .filter(|e| e.doc != Some(DocKey::PauseMap))
             .filter_map(|e| e.path)
             .partition(|p| p.exists());
-        let (tiles, lost_tiles) = match editor.pause_map_export() {
-            Ok(t) => t,
-            Err(e) => {
-                self.fail(format!("The pause map's tiles: {e}"));
-                return;
-            }
-        };
-        // Trees, bushes and rocks deleted or placed: their prebaked collision.
-        let props = match editor.batch_collision() {
-            Ok(c) => c,
-            Err(e) => {
-                self.fail(format!("The collision of trees and rocks: {e}"));
-                return;
-            }
-        };
-        let mut generated = tiles.clone();
-        generated.extend(props.files.iter().cloned());
         let before: Vec<String> = editor
             .project
             .as_ref()
@@ -1216,34 +1307,39 @@ impl ProjectPane {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
         let zone = form.amv_zone.trim().parse().unwrap_or(rf_editor::amv::FIRST_FREE_ZONE);
+        let has_interior = editor.has_interior();
         if let Some(p) = &mut editor.project {
-            p.export.insert(AMV_ZONE.into(), zone.to_string());
+            if has_interior {
+                p.export.insert(AMV_ZONE.into(), zone.to_string());
+            }
             p.export.insert("resource".into(), name.clone());
             p.export.insert("folder".into(), form.folder.clone());
             p.export.extend(info.clone());
         }
-        let done = match redm::export(&resource, &files, &info, &before, zone, editor.hashes(), &generated) {
-            Ok(done) => done,
-            Err(e) => {
-                let _ = editor.save_project_file();
-                self.fail(format!("The export failed: {e}"));
-                return;
-            }
-        };
+        let _ = editor.save_project_file();
+        let file_name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let missing = missing.iter().map(file_name).collect();
+        let stale = files.iter().filter(|f| self.unsaved_animations.contains(f)).map(file_name).collect();
+        let job = editor.export_job(redm::Request { resource, files, info, before, zone });
+        self.exporting = Some(Exporting::start(job, name, form.folder.into(), missing, stale));
+    }
+
+    /// Says what an export did.
+    fn exported(&mut self, editor: &mut Editor, e: &Exporting, what: redm::Done) {
+        let Exporting { name, folder, missing, stale, .. } = e;
+        let redm::Done { exported: done, tiles, lost_tiles, props } = what;
         if let Some(p) = &mut editor.project {
             p.export.insert(EXPORTED.into(), done.written.join("|"));
         }
         let _ = editor.save_project_file();
-        let file_name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut left_out: Vec<String> = missing.iter().map(|p| format!("{} (missing)", file_name(p))).collect();
+        let mut left_out: Vec<String> = missing.iter().map(|n| format!("{n} (missing)")).collect();
         left_out.extend(done.skipped.iter().cloned());
-        let stale: Vec<String> = files.iter().filter(|f| self.unsaved_animations.contains(f)).map(file_name).collect();
         let removed = match done.removed.len() {
             0 => String::new(),
             _ => format!("; took out of stream what's no longer in the project: {}", done.removed.join(", ")),
         };
         // What was baked for the interiors, and what their lighting lacks.
-        let removed = match (tiles.len(), lost_tiles.len()) {
+        let removed = match (tiles, lost_tiles.len()) {
             (0, _) => removed,
             (n, 0) => format!("{removed}; drew {n} pause map tiles"),
             (n, l) => format!(
@@ -1280,9 +1376,16 @@ impl ProjectPane {
             true => removed,
             false => format!("{removed}; no collision found for {}", props.without.join(", ")),
         };
-        let removed = match done.notes.is_empty() {
+        let mut notes = done.notes;
+        // A zone is no use where the game doesn't get to its number.
+        let own: BTreeSet<u32> = done.written.iter().filter_map(|f| zones::own_number(Path::new(f))).collect();
+        if !own.is_empty() {
+            let all = zones::zones_in(folder);
+            notes.extend(own.iter().flat_map(|n| all.notes(name, *n)));
+        }
+        let removed = match notes.is_empty() {
             true => removed,
-            false => format!("{removed}; {}", done.notes.join("; ")),
+            false => format!("{removed}; {}", notes.join("; ")),
         };
         if !stale.is_empty() {
             let left = if left_out.is_empty() { String::new() } else { format!("; left out: {}", left_out.join(", ")) };

@@ -8,6 +8,7 @@ use glam::Vec3;
 use rf_editor::amv;
 use rf_editor::placement::Placement;
 use rf_editor::probe::{self, SIZES, Scene};
+use rf_editor::progress::Progress;
 use rf_formats::formats::databag::DataBag;
 use rf_formats::formats::meta::Meta;
 use rf_formats::hash::HashIndex;
@@ -45,7 +46,7 @@ pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     if o.from.is_none() && o.guid.is_none() {
         // As an export does it: from the middle of the interior, and with its ytyp given the probe.
-        let baked = probe::bake_interior(&interior, &files, hashes)
+        let baked = probe::bake_interior(&interior, &files, hashes, &Progress::default())
             .map_err(anyhow::Error::msg)?
             .context("the interior's first room has no size")?;
         for (name, data) in &baked.dictionaries {
@@ -78,7 +79,7 @@ pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
     let origin = placed.position + placed.orientation * from;
     let guid = o.guid.unwrap_or_else(|| amv::uuid_for(interior.name(), 0));
     let name = probe::texture_name(guid, interior.name());
-    let mut drawn = probe::draw(&scene, origin, SIZES[0].0);
+    let mut drawn = probe::draw(&scene, origin, SIZES[0].0, &Progress::default());
     for (size, suffix) in SIZES {
         while drawn.size > size {
             drawn = drawn.halved();

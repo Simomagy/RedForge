@@ -181,6 +181,7 @@ fn ttf_glyph(data: &[u8], ch: char) -> Option<Glyph> {
 }
 
 /// The fonts there are, by name.
+#[derive(Clone)]
 pub struct Fonts {
     list: Vec<Arc<Font>>,
 }

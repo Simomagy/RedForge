@@ -2,14 +2,18 @@
 //! models next to its files.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use rf_editor::amv::{self, Mesh, Settings};
-use rf_editor::interior;
+use rf_editor::progress::Progress;
+use rf_editor::{Editor, interior, zones};
 use rf_formats::formats::databag::DataBag;
 use rf_formats::formats::meta::Meta;
 use rf_formats::hash::HashIndex;
+use rf_formats::rpf8::Rpf8FileSystem;
+use rf_game::GameData;
 
 pub struct Options {
     pub ytyp: PathBuf,
@@ -43,6 +47,55 @@ fn root(path: &Path) -> Result<DataBag> {
     Meta::read(&data)?.root.with_context(|| format!("{}: nothing in it", path.display()))
 }
 
+/// `rf amv-project`.
+pub fn run_project(fs: Rpf8FileSystem, strings: HashIndex, project: &Path, zone: u32, out: &Path) -> Result<()> {
+    let (fs, strings) = (Arc::new(fs), Arc::new(strings));
+    let data = Arc::new(GameData::load(&fs, &strings));
+    let mut ed = Editor::new(fs, strings, data);
+    let problems = if project.is_dir() {
+        ed.add_project_folder(project)
+    } else {
+        ed.open_project(project).map_err(anyhow::Error::msg).with_context(|| project.display().to_string())?
+    };
+    for e in problems {
+        log::warn!("{e}");
+    }
+    let files: Vec<PathBuf> = ed.project_entries().into_iter().filter_map(|e| e.path).collect();
+    let terrain = ed.terrain();
+    let baked = amv::bake_project(&files, zone, ed.hashes(), &|lo, hi| terrain.triangles(lo, hi), &Progress::default());
+    for note in &baked.notes {
+        println!("{note}");
+    }
+    let Some(zone) = baked.zone else { bail!("no volume was baked") };
+    std::fs::create_dir_all(out)?;
+    let base = out.join(amv::zone_name(zone.number));
+    std::fs::write(base.with_extension("ymt"), &zone.ymt)?;
+    std::fs::write(base.with_extension("ytd"), &zone.ytd)?;
+    println!("{} volumes -> {}.ymt, .ytd", baked.volumes, base.display());
+    Ok(())
+}
+
+/// `rf amv-zones`.
+pub fn run_zones(resources: &Path, list: bool) -> Result<()> {
+    if !resources.is_dir() {
+        bail!("{}: no such folder", resources.display());
+    }
+    let found = zones::zones_in(resources);
+    for (number, who) in &found.by_number {
+        println!("{number}: {}", who.join(", "));
+    }
+    for (number, who) in &found.by_number {
+        for note in who.iter().flat_map(|w| found.notes(w, *number)) {
+            println!("{note}");
+        }
+    }
+    if !list {
+        let filler = zones::write_filler(resources).map_err(anyhow::Error::msg)?;
+        println!("wrote {}: add `ensure {}` to server.cfg", filler.display(), zones::FILLER);
+    }
+    Ok(())
+}
+
 pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
     let (ytyps, maps) = ([root(&o.ytyp)?], [root(&o.ymap)?]);
     let Some(interior) = amv::placed(&ytyps, &maps).into_iter().next() else {
@@ -74,7 +127,13 @@ pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
         bail!("the volume has no size: {volume:?}");
     }
 
-    let baked = amv::bake(&volume, &mesh, &Settings { rays: o.rays, ..Default::default() });
+    let baked = amv::bake(
+        &volume,
+        &mesh,
+        &Mesh::new(Vec::new()),
+        &Settings { rays: o.rays, ..Default::default() },
+        &Progress::default(),
+    );
     let mean = baked.values.iter().flatten().sum::<f32>() / (baked.values.len() * 6) as f32;
     println!(
         "volume at {:.3} {:.3} {:.3}, half {:.3} {:.3} {:.3}, heading {:.2}°, {}x{}x{} cells, {} triangles: {:.1}% of the sky seen",

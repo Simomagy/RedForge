@@ -8,6 +8,7 @@ mod app;
 mod blender;
 mod browser;
 mod export;
+mod exporting;
 mod game;
 mod brush;
 mod help;

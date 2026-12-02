@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use rf_editor::pausemap::fonts::{Font, file_font_name};
 use rf_editor::pausemap::project_file::{self, PauseMapData};
 use rf_editor::pausemap::{Assets, Library, export};
+use rf_editor::progress::Progress;
 use rf_editor::{Project, redm};
 use rf_formats::hash::HashIndex;
 use rf_formats::rpf8::Rpf8FileSystem;
@@ -66,7 +67,8 @@ pub fn run(fs: &Rpf8FileSystem, strings: &HashIndex, o: &Options) -> Result<()> 
     }
     let info: BTreeMap<String, String> =
         [("description".to_owned(), "Pause map tiles drawn with RedForge.".to_owned())].into();
-    let done = redm::export(&o.out, &[], &info, &[], rf_editor::amv::FIRST_FREE_ZONE, strings, &files)
+    let request = redm::Request { resource: o.out.clone(), info, ..Default::default() };
+    let done = redm::export(&request, strings, &|_, _| Vec::new(), &files, &Progress::default())
         .map_err(anyhow::Error::msg)?;
     println!("{}: {} files in stream", o.out.display(), done.written.len());
     Ok(())

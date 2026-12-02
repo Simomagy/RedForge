@@ -173,6 +173,30 @@ enum Command {
         #[arg(long, value_parser = amv::triple::<u32>)]
         cells: Option<[u32; 3]>,
     },
+    /// Bake the ambient mask volumes of a project's interiors, as its export
+    /// does: against one another and the terrain over them, which makes caves and
+    /// cellars dark.
+    AmvProject {
+        /// The project (.rfproj), or a resource's stream folder.
+        project: PathBuf,
+        /// The zone's number (see amv-bake).
+        #[arg(long)]
+        zone: Option<u32>,
+        /// Output folder.
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Write the resource with an empty ambient zone for each number a map can
+    /// have, which the maps' own replace: the game loads the zones only up to the
+    /// first number missing, and the interiors of the rest are lit as outdoors.
+    /// Says which numbers the maps there have.
+    AmvZones {
+        /// The server's resources folder.
+        resources: PathBuf,
+        /// Only say which numbers there are.
+        #[arg(long)]
+        list: bool,
+    },
     /// Draw a reflection probe for an interior (what its metals and glass
     /// reflect): the four dictionaries of its textures, from the interior's
     /// ytyp, the ymap placing it and the ydr models next to them.
@@ -341,6 +365,11 @@ fn main() -> Result<()> {
             };
             amv::run(&options, &strings)
         }
+        Command::AmvProject { project, zone, out } => {
+            let (fs, strings) = (open_fs(&cli)?, load_strings(&cli)?);
+            amv::run_project(fs, strings, project, zone.unwrap_or(rf_editor::amv::FIRST_FREE_ZONE), out)
+        }
+        Command::AmvZones { resources, list } => amv::run_zones(resources, *list),
         Command::Skeleton { model, filter, json } => {
             let strings = load_strings(&cli)?;
             let cx = rf_formats::formats::XmlContext { hashes: &strings, folder: None };
