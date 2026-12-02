@@ -204,6 +204,26 @@ fn cut_links(nm: &mut Navmesh, inside: &HashSet<u32>) -> usize {
     removed
 }
 
+/// Takes special links out of the polygons' lists, as [`cut_links`] does.
+pub(crate) fn unlist_links(nm: &mut Navmesh, out: &HashSet<u16>) {
+    let (Some(mut inds), Some(polygons)) = (nm.special_links_inds.clone(), nm.polygons()) else { return };
+    let list = nm.polygons.as_mut().expect("polygons");
+    for (p, poly) in polygons.iter().enumerate() {
+        let Some(range) = link_range(poly, inds.len()) else { continue };
+        let (cut, keep): (Vec<u16>, Vec<u16>) = inds[range.clone()].iter().partition(|l| out.contains(l));
+        if cut.is_empty() {
+            continue;
+        }
+        for (slot, l) in inds[range].iter_mut().zip(keep.iter().chain(&cut)) {
+            *slot = *l;
+        }
+        if let Some(x) = list.get_mut(p) {
+            x.set_link_count(keep.len() as u8);
+        }
+    }
+    nm.special_links_inds = Some(inds);
+}
+
 /// Puts back in the polygons' lists the game's special links that `set`
 /// starts or ends, unless their other end is still blocked off (switched off
 /// for peds where the game has it on). Returns how many came back.

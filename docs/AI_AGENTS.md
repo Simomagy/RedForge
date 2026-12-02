@@ -313,6 +313,11 @@ The world map's **Navmesh** mode selects polygons:
 - The gizmo (Q) and the arrows move the selected polygons, or single
   **Vertices** (N), as far as the polygons around stay convex; End puts them
   on the ground. The vertices on a cell's sides can't be moved.
+- **Draw** in Properties splits polygons along a line, cuts an outline out, or
+  adds a polygon; Del deletes the selected ones.
+- **Cut the navmesh under it** (Edit menu, or an object's Properties) makes
+  peds go around objects you placed. For a building to walk into, use Make
+  from collisions instead.
 
 From the command line:
 

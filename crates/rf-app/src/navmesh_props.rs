@@ -8,7 +8,8 @@ use rf_formats::formats::ynv::{NavmeshPolygon, POLY_FLAG_NAMES, poly_flags};
 
 use crate::map::helpers::navmesh::{group, polygon_key};
 use crate::map::helpers::{HelperKey, Mode};
-use crate::map::tools::Tools;
+use crate::map::navdraw::Kind;
+use crate::map::tools::{Tool, Tools};
 
 /// The flags by what they're about, by their names in the XML. The rest are
 /// unknown.
@@ -122,6 +123,20 @@ fn what_ui(ui: &mut egui::Ui, editor: &Editor, tools: &mut Tools) {
     });
 }
 
+/// Drawing on the navmesh: splitting, cutting out, adding.
+fn draw_ui(ui: &mut egui::Ui, tools: &mut Tools) {
+    ui.horizontal(|ui| {
+        ui.label("Draw");
+        for kind in Kind::ALL {
+            let on = tools.tool == Tool::Draw && tools.draw.kind == kind;
+            let text = crate::theme::icon_text(kind.icon(), kind.name());
+            if ui.selectable_label(on, text).on_hover_text(kind.tip()).clicked() {
+                tools.draw_navmesh(kind);
+            }
+        }
+    });
+}
+
 /// Moving the selected polygons or vertices: onto the ground, and whether
 /// they follow it.
 fn move_ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
@@ -199,6 +214,7 @@ pub fn vertices_ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools, er
     }
     what_ui(ui, editor, tools);
     move_ui(ui, editor, tools);
+    draw_ui(ui, tools);
     view_ui(ui, tools);
     ui.add_space(6.0);
     ui.label(
@@ -217,6 +233,7 @@ pub fn nothing_ui(ui: &mut egui::Ui, editor: &Editor, tools: &mut Tools) {
     let what = if tools.navmesh_vertices { "vertex" } else { "polygon" };
     ui.label(RichText::new(format!("Click a navmesh {what} to select it.")).weak());
     what_ui(ui, editor, tools);
+    draw_ui(ui, tools);
     view_ui(ui, tools);
 }
 
@@ -485,7 +502,17 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools, error: &mut
                 Err(e) => *error = Some(e),
             }
         }
+        if ui
+            .button("Delete")
+            .on_hover_text("Take these polygons away: nothing walks there any more (Delete)")
+            .clicked()
+        {
+            tools.delete(editor);
+        }
     });
+    if selected(tools).is_empty() {
+        return true;
+    }
 
     // The selection.
     ui.horizontal(|ui| {
@@ -511,6 +538,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools, error: &mut
     });
     what_ui(ui, editor, tools);
     move_ui(ui, editor, tools);
+    draw_ui(ui, tools);
     view_ui(ui, tools);
     make_ui(ui, editor, tools, &polys, error);
 

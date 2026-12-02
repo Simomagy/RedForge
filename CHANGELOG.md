@@ -27,10 +27,39 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
     walls and the lookup tree are made again, and the special links (climbs,
     drops, ladders) stay on their polygons, the next cells' too.
 
+- **Navmesh polygons can be cut, split, deleted and added**, in the Navmesh
+  selection mode:
+  - **Cut out** (Draw, in Properties) takes the navmesh inside an outline away:
+    click its corners, then the first again, or Enter. The polygons it crosses
+    are cut to fit.
+  - **Split** cuts the polygons a line crosses in two: two clicks.
+  - **Add** puts a polygon in, drawn corner by corner. Corners go on the
+    vertices and edges near the mouse, so that it's joined to what's there;
+    the navmesh under it is cut away, and one that isn't convex is put in as
+    convex parts. It takes the flags of the navmesh beside it.
+  - **Delete** (or Del) takes the selected polygons away.
+  - A right click or Backspace takes the last corner back. Outlines and lines
+    may cross navmesh cells: each gets its part.
+- **Cut the navmesh under it**, in the Edit menu and in an object's Properties,
+  takes the navmesh away where a ped would bump into the selected objects, and
+  a ped's width around, so that peds and horses find their way around a crate,
+  a wagon or a wall you placed.
+- What's cut joins as the game's navmeshes do: every polygon stays convex, has
+  the same two corners on an edge as the one across it, and the special links,
+  the next cells' too, go on the polygon now under their end.
+
 ### Changed
 - Navmesh made from collisions has the polygons' slope as the game writes it
   (it was copied from the polygon there before), and making it again nearby
-  is faster: the collisions read are kept.
+  is faster: the collisions read are kept. It changes fewer of the next cells:
+  polygons keep their numbers where they can.
+
+### Fixed
+- Navmesh made from collisions up to a cell's side joins all of the cell's
+  border polygons: one in eight, with a corner a few centimetres in, was left
+  out. A special link of the next cell whose polygon went without
+  another under its end is taken out, instead of leading to a polygon that's
+  somewhere else.
 
 ## [2.10.0] - 2026-12-02
 

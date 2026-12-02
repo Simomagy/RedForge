@@ -67,6 +67,8 @@ pub struct Properties {
     copied: Option<Placement>,
     /// "Place more" was clicked: the Place tool with this archetype.
     place_more: Option<u32>,
+    /// Asks for the navmesh under the selection to be cut away.
+    cut_navmesh: bool,
 }
 
 /// The selected helpers of the selection mode (the last one's fields).
@@ -130,6 +132,9 @@ impl Properties {
             }
             ui.separator();
             if let Some(tools) = tools {
+                if std::mem::take(&mut self.cut_navmesh) {
+                    tools.cut_navmesh_under(editor);
+                }
                 if let Some(a) = self.place_more.take() {
                     tools.place_archetype = Some(a);
                     tools.tool = crate::map::tools::Tool::Place;
@@ -310,6 +315,8 @@ impl Properties {
         self.room_ui(ui, editor, id);
         self.interior_flags_ui(ui, editor, id);
         self.placement_ui(ui, editor, id);
+        let tip = crate::map::navdraw::CUT_UNDER;
+        self.cut_navmesh |= ui.button("Cut the navmesh under it").on_hover_text(tip).clicked();
         let Some(def) = editor.entity_def(id).cloned() else { return };
         ui.add_space(4.0);
         egui::Grid::new("fields").num_columns(2).striped(true).show(ui, |ui| {

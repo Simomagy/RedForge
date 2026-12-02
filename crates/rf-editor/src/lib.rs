@@ -29,6 +29,7 @@ pub mod props;
 pub mod interior;
 pub mod lod;
 pub mod lodlights;
+pub mod navcut;
 pub mod navgen;
 pub mod navmesh;
 pub mod navverts;

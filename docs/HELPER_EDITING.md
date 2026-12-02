@@ -141,8 +141,8 @@ navmeshes, occlude models (but through its mesh editor) or scenario points.
   1. Polygon flags and attributes (switched off for peds, audio, water…):
      nothing to rebuild. Done, with blocking by cutting edges.
   2. Moving vertices inside the cell. Done (2.11, "Moving vertices" below).
-  3. Adding or deleting polygons: adjacency, every id, the neighbours' links.
-     Adding at the end and "deleting" by switching off avoids renumbering.
+  3. Adding or deleting polygons. Done (2.11, "Cutting, splitting and adding"
+     below).
   4. Special links.
   5. Making navmeshes from the collisions: a navmesh builder. Out of reach.
 
@@ -187,6 +187,55 @@ Measured on 85 of the game's navmeshes (430,000 polygons, 552,000 vertices):
 Offline (`navmesh_vertices_moved_and_dropped`): Valentine's street 60 m up and
 back, its links and the next cells' with it, 30 ms; raised a metre and put on
 the ground, half the vertices within 1 mm of the game's.
+
+### Cutting, splitting and adding (2.11)
+
+`rf-editor/src/navcut.rs` says which polygons go and what's put in;
+`navgen/stitch.rs` (`replace_polygons`, `rebuild`) makes the navmesh again, as
+for navmesh made from collisions. Measured on the 85 navmeshes above:
+
+- **Two polygons joined have the same two corners** on the edge they share
+  (1.59 million edges; 15 lead one way only, and a cell outside the sample has
+  a few that don't match; a border polygon has them the same way round). Two
+  edges with nothing across never have the same corners, and in the two cells
+  looked at they never lie along each other either. So a corner made on an
+  edge has to be given to the polygon across too.
+- **The game has polygons thinner than the grid** their vertices are on
+  (2.3 mm): triangles with the third corner 0.6 mm off the side. Finding what
+  a new corner is on by distance, however small, gives it to the wrong polygon
+  sooner or later. So each edge being cut carries which old edge, or which
+  cut, it's a part of (`Side`), and corners are handed out by that (`Marks`).
+  New corners are on the vertices' grid from the start, and where an edge is
+  crossed is reckoned along the whole old edge, so that both polygons get the
+  same one.
+- **A polygon's point** thinner than the grid, cut across, has the same corner
+  on both sides: the point comes off, and what was on its sides is joined.
+- **A drawn polygon** goes along the edges around it that have nothing across
+  by the shortest way from corner to corner, where following one costs next to
+  nothing and a gap its length (`along_free`). Its corners in the middle of
+  such an edge are given to it.
+- **Snapping**: a line crossing an edge within 5 cm of its end goes through the
+  end (3% of the game's edges are under 10 cm, hardly any under 5).
+- **Numbers**: kept polygons keep theirs, new ones fill the places of those
+  gone, and only places left over are filled with the last ones. The next
+  cells are changed only when a link of theirs led to one that went.
+- **Links** whose polygon went are put on the one under their end (within 1 m;
+  0.3 m for a deleted polygon), or taken out of the lists.
+- **The border polygons** get the corners of what's along them, but on the
+  edge facing out, which the next cell has too. One in eight has a corner up
+  to 8 cm in from the side.
+- **Under an object**: the outline of its collision between 0.5 m under and
+  2 m over the lowest navmesh there, 0.3 m wider, with at most 8 sides.
+
+Offline (`navmesh_polygons_cut_split_added_and_deleted`,
+`navmesh_polygons_changed_at_random`): deleted and drawn again, split and cut
+across two cells, filled, cut under crates and barrels; and at random, one on
+the other, over 60 x 50 m of Valentine across two cells, with every navmesh
+checked after each step (convex, joined both ways with the same corners,
+nothing left touching unjoined, links on their polygons, the quadtree whole).
+Of 48 runs of 300 random steps 40 held to the end; 8 stopped at a step whose
+check failed, mostly an edge left unjoined where one drawing lay over the
+remains of others (`REDFORGE_FUZZ=300 REDFORGE_FUZZ_SEED=<n>` does more).
 
 ## Navmesh generation (2.8)
 

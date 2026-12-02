@@ -553,6 +553,34 @@ impl Flat {
             .collect()
     }
 
+    /// The place on an edge nearest `at` in the view (normalised device
+    /// coordinates), within `reach` of it, of the polygons around `point`; and
+    /// how far it is there.
+    fn edge_at(&self, view: &rf_render::CameraView, at: Vec2, reach: Vec2, point: Vec3) -> Option<(f32, Vec3)> {
+        let mut best: Option<(f32, Vec3)> = None;
+        for p in self.polygons.iter().filter(|p| p.index_count() >= 3) {
+            let (min, max) = (Vec3::from(p.cell_aabb.min()) - 1.0, Vec3::from(p.cell_aabb.max()) + 1.0);
+            if point.cmplt(min).any() || point.cmpgt(max).any() {
+                continue;
+            }
+            let c: Vec<Vec3> = self.corners(p).collect();
+            for (i, &a) in c.iter().enumerate() {
+                let b = c[(i + 1) % c.len()];
+                let (Some(pa), Some(pb)) = (view.project(a), view.project(b)) else { continue };
+                let (pa, ab, m) = (pa / reach, (pb - pa) / reach, at / reach);
+                let t = ((m - pa).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                let off = (pa + ab * t).distance(m);
+                // Along the edge itself, which the view foreshortens.
+                let (da, db) = (a.distance(view.eye), b.distance(view.eye));
+                let t = t * da / (t * da + (1.0 - t) * db).max(1e-6);
+                if off <= 1.0 && best.is_none_or(|(o, _)| off < o) {
+                    best = Some((off, a.lerp(b, t)));
+                }
+            }
+        }
+        best
+    }
+
     /// A mesh of some polygons, a little over them.
     fn overlay(&self, polygons: &[u32]) -> (Vec<HelperVertex>, Vec<u32>) {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -917,6 +945,13 @@ impl Navmesh {
         });
         // The nearest to the mouse; on two cells' side, the same place twice.
         found.min_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap()).map(|(.., k)| k)
+    }
+
+    /// The place on an edge nearest `at` in the view, within `reach` of it and
+    /// near `point`.
+    pub fn edge_at(&self, view: &rf_render::CameraView, at: Vec2, reach: Vec2, point: Vec3) -> Option<Vec3> {
+        let found = self.files.values().filter_map(|e| e.flat.as_ref()?.edge_at(view, at, reach, point));
+        found.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
     }
 
     /// The vertices the camera sees in a box of the view, in the navmeshes

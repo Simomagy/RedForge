@@ -701,6 +701,417 @@ fn navmesh_vertices_moved_and_dropped() {
     assert_eq!((read.aabb_min, read.aabb_max), (nm.aabb_min, nm.aabb_max));
 }
 
+/// What has to hold of any navmesh, as it does of the game's; its area, and
+/// how many edges are joined.
+fn check_navmesh(nm: &rf_formats::formats::ynv::Navmesh, what: &str) -> (f64, usize) {
+    use rf_formats::formats::ynv::poly_flags;
+    let (v, x, p, e) =
+        (nm.vertex_positions().unwrap(), nm.indices().unwrap(), nm.polygons().unwrap(), nm.edges().unwrap());
+    assert_eq!((x.len(), nm.polygons_count as usize).0, e.len(), "{what}");
+    let n_areas = (nm.adj_area_ids_count as usize).min(32);
+    let own = nm.adj_area_ids[..n_areas].iter().position(|a| *a == nm.area_id).unwrap() as u32;
+    let border = |i: usize| p[i].flags() & poly_flags::ZERO_AREA_STITCH_POLY_DLC != 0;
+    let corners = |i: usize| -> Vec<u16> { (0..p[i].index_count()).map(|k| x[(p[i].index_id + k) as usize]).collect() };
+    let show = |polys: &[usize]| {
+        for &i in polys {
+            println!("polygon {i} {}", rf_formats::formats::ynv::format_poly_flags(p[i].flags()));
+            for (k, c) in corners(i).iter().enumerate() {
+                println!("   {c} {:?} -> {}", v[*c as usize], e[p[i].index_id as usize + k].poly_id1());
+            }
+        }
+    };
+    let mut open: std::collections::HashMap<(u16, u16), usize> = Default::default();
+    let (mut area, mut joined, mut over) = (0.0f64, 0, 0);
+    for i in 0..p.len() {
+        let c = corners(i);
+        let n = c.len();
+        assert!(border(i) || (3..=10).contains(&n), "{what}: polygon {i} has {n} corners");
+        let at = |k: usize| glam::DVec2::new(v[c[k % n] as usize][0] as f64, v[c[k % n] as usize][1] as f64);
+        let size = (0..n).map(|k| (at(k) - at(0)).perp_dot(at(k + 1) - at(0))).sum::<f64>() * 0.5;
+        if !border(i) {
+            area += size;
+        }
+        for k in 0..n {
+            assert!(c[k] != c[(k + 1) % n], "{what}: polygon {i} has corner {k} twice");
+            let (a, b, d) = (at(k), at(k + 1), at(k + 2));
+            if !border(i) && size > 0.0 && (b - a).perp_dot(d - b) < 0.0 {
+                let off = (d - a).perp_dot(b - a).abs() / (d - a).length().max(1e-6);
+                assert!(off < 0.11, "{what}: polygon {i} goes {off} m in at {b}");
+            }
+            if !border(i) && size <= 0.0 {
+                // The game has a few that stand up or lie on their face.
+                over += (k == 0) as usize;
+            }
+            let edge = &e[p[i].index_id as usize + k];
+            let (from, to) = (c[k], c[(k + 1) % n]);
+            if edge.area_id1() != own || edge.poly_id1() == 0x7FFF {
+                if !border(i) && p[i].flags() & poly_flags::SWITCHED_OFF_FOR_PEDS == 0 {
+                    open.insert((from, to), i);
+                }
+                continue;
+            }
+            joined += 1;
+            let q = edge.poly_id1() as usize;
+            assert!(q < p.len(), "{what}: polygon {i} leads to {q} of {}", p.len());
+            let other = corners(q);
+            let m = other.len();
+            let same = |j: usize, a: u16, b: u16| other[j] == a && other[(j + 1) % m] == b;
+            let shared: Vec<usize> =
+                (0..m).filter(|&j| same(j, to, from) || ((border(i) || border(q)) && same(j, from, to))).collect();
+            assert!(!shared.is_empty(), "{what}: {i} and {q} don't have the same corners");
+            let back = shared.iter().any(|j| e[p[q].index_id as usize + j].poly_id1() as usize == i);
+            if !back {
+                show(&[i, q]);
+            }
+            assert!(back, "{what}: {q} doesn't lead back to {i}");
+        }
+    }
+    assert!(over < 40, "{what}: {over} polygons upside down");
+    for ((a, b), i) in &open {
+        if let Some(j) = open.get(&(*b, *a)) {
+            show(&[*i, *j]);
+        }
+        assert!(!open.contains_key(&(*b, *a)), "{what}: {i} and {} touch and aren't joined", open[&(*b, *a)]);
+    }
+    // Nor do two lie along each other for part of their length: a corner of
+    // one missing in the other.
+    let mut rows: std::collections::HashMap<i32, Vec<(u16, u16, usize)>> = Default::default();
+    for ((a, b), i) in &open {
+        let (y0, y1) = (v[*a as usize][1], v[*b as usize][1]);
+        for row in (y0.min(y1) / 2.0).floor() as i32..=(y0.max(y1) / 2.0).floor() as i32 {
+            rows.entry(row).or_default().push((*a, *b, *i));
+        }
+    }
+    let mut apart: Vec<(usize, usize)> = Vec::new();
+    for list in rows.values() {
+        for &(a, b, i) in list {
+            let (pa, pb) = (Vec3::from(v[a as usize]), Vec3::from(v[b as usize]));
+            let (dir, len) = ((pb - pa).truncate().normalize_or_zero(), (pb - pa).truncate().length());
+            for &(c, d, j) in list {
+                let (pc, pd) = (Vec3::from(v[c as usize]), Vec3::from(v[d as usize]));
+                let (tc, td) = ((pc - pa).truncate().dot(dir), (pd - pa).truncate().dot(dir));
+                let off = |p: Vec3| dir.perp_dot((p - pa).truncate()).abs();
+                let z = |t: f32| pa.z + (pb.z - pa.z) * t / len.max(1e-6);
+                if i < j
+                    && tc > td
+                    && tc.min(len) - td.max(0.0) > 0.1
+                    && off(pc) < 0.002
+                    && off(pd) < 0.002
+                    && (pc.z - z(tc)).abs() < 0.1
+                    && (pd.z - z(td)).abs() < 0.1
+                {
+                    apart.push((i, j));
+                }
+            }
+        }
+    }
+    apart.sort_unstable();
+    apart.dedup();
+    for (i, j) in apart.iter().take(2) {
+        show(&[*i, *j]);
+    }
+    assert!(apart.is_empty(), "{what}: {:?} lie along each other and aren't joined", &apart[..apart.len().min(6)]);
+    // Links: each one listed is at an end on that polygon.
+    let mut stray = 0;
+    let inds = nm.special_links_inds.clone().unwrap_or_default();
+    let links = nm.special_links.clone().unwrap_or_default();
+    for (i, q) in p.iter().enumerate().filter(|(_, q)| q.link_count() > 0) {
+        for l in &inds[q.link_id() as usize..q.link_id() as usize + q.link_count() as usize] {
+            let l = &links[*l as usize];
+            let here = |a: u16, p: u16| a as u32 == nm.area_id && p as usize == i;
+            stray += !(here(l.area_id1, l.poly_id1) || here(l.area_id2, l.poly_id2)) as usize;
+        }
+    }
+    // The game lists a few links with other polygons too.
+    assert!(stray * 20 <= inds.len(), "{what}: {stray} of {} links aren't their polygon's", inds.len());
+    for l in &links {
+        for (a, q) in [(l.area_id1, l.poly_id1), (l.area_id2, l.poly_id2)] {
+            assert!(a as u32 != nm.area_id || (q as usize) < p.len(), "{what}: a link to polygon {q}");
+        }
+    }
+    // The quadtree has every polygon, where it is.
+    let tree = nm.quad_tree.as_ref().unwrap();
+    let mut found: Vec<u16> =
+        tree.nodes().iter().filter_map(|n| n.data.as_ref()?.polygon_ids.clone()).flatten().collect();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found.len(), (0..p.len()).filter(|&i| !border(i) && p[i].index_count() >= 3).count(), "{what}");
+    (area, joined)
+}
+
+/// Polygons of Valentine's navmesh deleted, put back, split, cut out (across
+/// cells too), added over others and cut under objects: every navmesh holds
+/// together as the game's do.
+#[test]
+fn navmesh_polygons_cut_split_added_and_deleted() {
+    use glam::Vec2;
+    use rf_editor::{PolyRef, navgen::cell_of};
+    use rf_formats::formats::ynv::{Navmesh, poly_flags};
+    let Some(mut ed) = editor() else { return };
+    settle(&mut ed, [-281.0, 793.0, 119.0]);
+    let name_at = |p: Vec2| rf_formats::hash::joaat(&cell_of(p).1);
+    let name = name_at(Vec2::new(-281.0, 793.0));
+    let west = name_at(Vec2::new(-301.0, 793.0));
+    assert!(name != west);
+    ed.open_navmesh(west).unwrap();
+    let game = ed.open_navmesh(name).unwrap().root.clone();
+    let start = check_navmesh(&game, "the game's");
+    let start_west = check_navmesh(&ed.navmesh(west).unwrap().root.clone(), "the game's, west");
+    let check_all = |ed: &Editor, what: &str| {
+        // (The cell to the east has a few edges of its own that don't match.)
+        for n in [name, west] {
+            check_navmesh(&ed.navmesh(n).unwrap().root, what);
+        }
+        // The links into the cell from around it are on its polygons.
+        let nm = ed.navmesh(name).unwrap().root.clone();
+        let n = nm.polygons().unwrap().len();
+        for d in ed.navmeshes() {
+            for l in d.root.special_links.iter().flatten() {
+                for (a, p) in [(l.area_id1, l.poly_id1), (l.area_id2, l.poly_id2)] {
+                    assert!(a as u32 != nm.area_id || (p as usize) < n, "{what}: {} links to {p}", d.file_name);
+                }
+            }
+        }
+    };
+    let corners = |nm: &Navmesh, i: u32| -> Vec<Vec3> {
+        let (v, x, p) = (nm.vertex_positions().unwrap(), nm.indices().unwrap(), nm.polygons().unwrap());
+        (0..p[i as usize].index_count() as usize).map(|k| Vec3::from(p[i as usize].vertex(k, &v, &x))).collect()
+    };
+    let under = |nm: &Navmesh, at: Vec3| -> Option<u32> {
+        (0..nm.polygons().unwrap().len() as u32).find(|&i| {
+            let c = corners(nm, i);
+            let m = c.iter().sum::<Vec3>() / c.len() as f32;
+            let on = (0..c.len()).all(|k| {
+                let (a, b) = (c[k].truncate(), c[(k + 1) % c.len()].truncate());
+                (b - a).perp_dot(at.truncate() - a) >= 0.0
+            });
+            c.len() >= 3 && on && (m.z - at.z).abs() < 1.0
+        })
+    };
+
+    // A polygon of the street deleted, and drawn again: the same ground and
+    // joins.
+    let street = Vec3::new(-280.4, 794.0, 117.7);
+    let i = under(&game, street).unwrap();
+    let c = corners(&game, i);
+    let polygon = PolyRef { navmesh: name, index: i };
+    let size = c[1..].windows(2).map(|w| (w[0] - c[0]).truncate().perp_dot((w[1] - c[0]).truncate())).sum::<f32>()
+        as f64
+        * 0.5;
+    let done = ed.delete_polygons(&[polygon]).unwrap();
+    assert_eq!((done.removed, done.made.len(), done.drawn.len()), (1, 0, 0));
+    check_all(&ed, "deleted");
+    let (area, joined) = check_navmesh(&ed.navmesh(name).unwrap().root, "deleted");
+    assert!((start.0 - area - size).abs() < 0.01);
+    assert_eq!(joined, start.1 - 2 * c.len());
+    assert_eq!(under(&ed.navmesh(name).unwrap().root, street), None);
+    // The corners a few centimetres off, as drawn by hand.
+    let by_hand: Vec<Vec3> = c.iter().rev().map(|c| *c + Vec3::new(0.02, -0.01, 0.1)).collect();
+    let done = ed.add_polygon(&by_hand).unwrap();
+    assert_eq!((done.removed, done.pieces, done.added), (0, 0, 1));
+    let nm = ed.navmesh(name).unwrap().root.clone();
+    let again = check_navmesh(&nm, "drawn again");
+    assert!((again.0 - start.0).abs() < 0.01 && again.1 == start.1, "{again:?} {start:?}");
+    let p = nm.polygons().unwrap()[done.drawn[0].index as usize];
+    // Its flags are a neighbour's: the street's a road.
+    assert!(p.flags() & (poly_flags::PAVEMENT | poly_flags::ROAD) != 0);
+    check_all(&ed, "drawn again");
+    ed.undo();
+    ed.undo();
+    assert!(Arc::ptr_eq(&ed.navmesh(name).unwrap().root, &game));
+
+    // A line across the street and into the next cell: more polygons, the
+    // same ground.
+    let z = |nm: &Navmesh, x: f32, y: f32| {
+        let i = under(nm, Vec3::new(x, y, 117.7)).unwrap();
+        corners(nm, i).iter().map(|c| c.z).sum::<f32>() / corners(nm, i).len() as f32
+    };
+    let west_nm = ed.navmesh(west).unwrap().root.clone();
+    let (a, b) =
+        (Vec3::new(-306.0, 792.3, z(&west_nm, -306.0, 792.3)), Vec3::new(-282.0, 793.1, z(&game, -282.0, 793.1)));
+    let clock = Instant::now();
+    let done = ed.split_polygons(a, b, &[]).unwrap();
+    println!("split: {} in {:?}, {:?}", done.removed, clock.elapsed(), done.navmeshes);
+    assert_eq!(done.navmeshes.len(), 2);
+    assert!(done.removed > 6 && done.pieces >= 2 * done.removed && done.links_dropped == 0);
+    check_all(&ed, "split");
+    let after = check_navmesh(&ed.navmesh(name).unwrap().root, "split");
+    assert!((after.0 - start.0).abs() < 0.2 && after.1 > start.1, "{after:?}");
+    ed.undo();
+
+    // A hole across the two cells' side, drawn as an L.
+    let l = [(-303.0, 789.0), (-296.0, 789.0), (-296.0, 791.0), (-301.0, 791.0), (-301.0, 795.0), (-303.0, 795.0)]
+        .map(|(x, y)| Vec3::new(x, y, 117.8));
+    let clock = Instant::now();
+    let done = ed.cut_navmesh(&l).unwrap();
+    println!("cut: {} to {} pieces in {:?}", done.removed, done.pieces, clock.elapsed());
+    check_all(&ed, "cut");
+    let (now, now_west) = (ed.navmesh(name).unwrap().root.clone(), ed.navmesh(west).unwrap().root.clone());
+    for (x, y) in [(-302.0, 794.0), (-302.0, 790.0), (-299.0, 790.0)] {
+        let nm = if x < -300.0 { &now_west } else { &now };
+        assert_eq!(under(nm, Vec3::new(x, y, 117.7)), None, "{x} {y}");
+    }
+    let gone = start.0 + start_west.0 - check_navmesh(&now, "").0 - check_navmesh(&now_west, "").0;
+    assert!((gone - 22.0).abs() < 1.5, "{gone}");
+    // Filled again, with one drawn over its rim: all the ground is back, and
+    // the street's joined across it.
+    let done = ed
+        .add_polygon(
+            &[(-303.5, 788.5), (-295.5, 788.5), (-295.5, 795.5), (-303.5, 795.5)].map(|(x, y)| Vec3::new(x, y, 117.8)),
+        )
+        .unwrap();
+    println!("added: {done:?}");
+    check_all(&ed, "filled");
+    let (now, now_west) = (ed.navmesh(name).unwrap().root.clone(), ed.navmesh(west).unwrap().root.clone());
+    let all = check_navmesh(&now, "").0 + check_navmesh(&now_west, "").0;
+    assert!(all > start.0 + start_west.0 - 0.5, "{all} {start:?} {start_west:?}");
+    let reaches = |nm: &Navmesh, from: (f32, f32), to: (f32, f32)| {
+        let (p, e) = (nm.polygons().unwrap(), nm.edges().unwrap());
+        let at =
+            |(x, y): (f32, f32)| under(nm, Vec3::new(x, y, 117.2)).unwrap_or_else(|| panic!("nothing at {x}, {y}"));
+        let (mut seen, mut next) = (std::collections::HashSet::new(), vec![at(from)]);
+        while let Some(i) = next.pop() {
+            if seen.insert(i) {
+                next.extend(rf_editor::navmesh::neighbours(nm, &p, &e, i));
+            }
+        }
+        seen.contains(&at(to))
+    };
+    assert!(reaches(&now, (-299.0, 790.0), (-290.0, 793.0)) && reaches(&now, (-299.0, 790.0), (-299.0, 794.8)));
+    assert!(reaches(&now_west, (-302.0, 794.0), (-310.0, 792.0)));
+    ed.undo();
+    ed.undo();
+
+    // Under the crates by the street: a hole around each.
+    let crates: Vec<EntityId> = ed
+        .world
+        .visible()
+        .iter()
+        .filter(|e| {
+            let p = Vec3::new(e.transform[12], e.transform[13], e.transform[14]);
+            p.distance(Vec3::new(-281.0, 793.0, 118.0)) < 25.0
+                && ["p_crate012x", "p_barrel03x", "p_wagon01x"].contains(&ed.hashes().name(e.archetype).as_str())
+        })
+        .map(|e| e.id)
+        .collect();
+    assert!(crates.len() > 3);
+    let mut cut = 0;
+    for id in &crates {
+        let at = position(&ed, *id);
+        match ed.cut_navmesh_under(&[*id]) {
+            Ok(done) => {
+                cut += 1;
+                println!(
+                    "{}: {} polygons to {} pieces",
+                    ed.hashes().name(ed.world.entity(*id).unwrap().archetype),
+                    done.removed,
+                    done.pieces
+                );
+                check_all(&ed, "under");
+                let nm = ed.navmesh(name_at(at.truncate())).unwrap().root.clone();
+                assert_eq!(under(&nm, at + Vec3::Z * 0.2), None);
+            }
+            Err(e) => assert!(e.contains("no navmesh"), "{e}"),
+        }
+    }
+    println!("{cut} of {} cut", crates.len());
+    assert!(cut > 1);
+
+    // Saved and read again, it still holds together.
+    let nm = ed.navmesh(name).unwrap().root.clone();
+    let read = rf_formats::formats::ynv::read(&rf_formats::formats::ynv::write(&nm)).unwrap();
+    assert_eq!(check_navmesh(&read, "read").1, check_navmesh(&nm, "written").1);
+}
+
+/// Cuts, splits, polygons added and deleted at random over Valentine's two
+/// cells, one on the other: they hold together all along.
+/// (`REDFORGE_FUZZ=<steps>` does more than the few of every run.)
+#[test]
+fn navmesh_polygons_changed_at_random() {
+    use glam::Vec2;
+    use rf_editor::{PolyRef, navgen::cell_of};
+    let Some(mut ed) = editor() else { return };
+    let steps: usize = std::env::var("REDFORGE_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+    let mut seed = std::env::var("REDFORGE_FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7u64);
+    let mut random = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as f32 / (1u64 << 31) as f32
+    };
+    let names = [(-290.0, 793.0), (-310.0, 793.0)].map(|(x, y)| rf_formats::hash::joaat(&cell_of(Vec2::new(x, y)).1));
+    for n in names {
+        ed.open_navmesh(n).unwrap();
+    }
+    let mut done = [0; 4];
+    for step in 0..steps {
+        // A polygon's middle, in 60 m across the cells' side.
+        let (navmesh, at, index) = loop {
+            let navmesh = names[(random() * 2.0) as usize % 2];
+            let index = (random() * ed.navmesh_polygon_count(navmesh) as f32) as u32;
+            let c = ed.navmesh_polygon_corners(PolyRef { navmesh, index }).unwrap();
+            let m = c.iter().sum::<Vec3>() / c.len() as f32;
+            // Not the thinnest: without one, what's on its sides touches.
+            let n = c.len();
+            let round: f32 = (0..n).map(|k| c[k].distance(c[(k + 1) % n])).sum();
+            let wide = (1..n - 1).map(|k| (c[k] - c[0]).cross(c[k + 1] - c[0]).z).sum::<f32>() > 0.2 * round;
+            if n >= 3 && wide && (-330.0..-270.0).contains(&m.x) && (770.0..820.0).contains(&m.y) {
+                break (navmesh, m, index);
+            }
+        };
+        let around = |random: &mut dyn FnMut() -> f32, far: f32| {
+            let a = random() * std::f32::consts::TAU;
+            at + (Vec2::from_angle(a) * far * (0.2 + random())).extend(0.0)
+        };
+        // On the navmesh there, as the mouse is.
+        let on = |ed: &Editor, p: Vec3| -> Vec3 {
+            let surface = names.iter().flat_map(|n| {
+                (0..ed.navmesh_polygon_count(*n)).filter_map(|i| {
+                    let c = ed.navmesh_polygon_corners(PolyRef { navmesh: *n, index: i as u32 })?;
+                    let m = c.iter().sum::<Vec3>() / c.len() as f32;
+                    let inside = (0..c.len()).all(|k| {
+                        let (a, b) = (c[k].truncate(), c[(k + 1) % c.len()].truncate());
+                        (b - a).perp_dot(p.truncate() - a) >= 0.0
+                    });
+                    let normal = (c[1] - c[0]).cross(c[c.len() - 1] - c[0]);
+                    let z = c[0].z - (p - c[0]).truncate().dot(normal.truncate()) / normal.z;
+                    (c.len() >= 3 && inside && m.truncate().distance(p.truncate()) < 20.0).then_some(z)
+                })
+            });
+            let z =
+                surface.filter(|z| (z - p.z).abs() < 1.5).min_by(|a, b| (a - p.z).abs().total_cmp(&(b - p.z).abs()));
+            p.truncate().extend(z.unwrap_or(p.z))
+        };
+        let kind = (random() * 4.0) as usize % 4;
+        let (what, result) = match kind {
+            0 => ("delete", ed.delete_polygons(&[PolyRef { navmesh, index }])),
+            1 => {
+                let to = around(&mut random, 8.0);
+                ("split", ed.split_polygons(at, on(&ed, to), &[]))
+            }
+            _ => {
+                // A star around, seldom convex.
+                let n = 3 + (random() * 6.0) as usize;
+                let size = 0.5 + random() * 4.0;
+                let outline: Vec<Vec3> = (0..n)
+                    .map(|k| {
+                        let a = (k as f32 + random() * 0.6) / n as f32 * std::f32::consts::TAU;
+                        on(&ed, at + (Vec2::from_angle(a) * size * (0.4 + random())).extend(0.0))
+                    })
+                    .collect();
+                if kind == 2 { ("cut", ed.cut_navmesh(&outline)) } else { ("add", ed.add_polygon(&outline)) }
+            }
+        };
+        match result {
+            Ok(_) => done[kind] += 1,
+            Err(e) => println!("{step}: {what} at {at}: {e}"),
+        }
+        for n in names {
+            check_navmesh(&ed.navmesh(n).unwrap().root, &format!("{step}: {what} at {at}"));
+        }
+    }
+    println!("{done:?} done");
+    assert!(steps < 20 || done.iter().all(|d| *d > 0));
+}
+
 /// A box of Valentine's main street made again from its collision: still
 /// walkable across, joined both ways, about as much ground, and undone.
 #[test]

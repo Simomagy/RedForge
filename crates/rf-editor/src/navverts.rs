@@ -687,7 +687,7 @@ impl Editor {
     }
 
     /// The navmeshes of the cells around one, those there are.
-    fn cells_around(&self, nm: &Navmesh) -> Vec<u32> {
+    pub(crate) fn cells_around(&self, nm: &Navmesh) -> Vec<u32> {
         let middle = Vec2::new(nm.aabb_min[0] + nm.aabb_max[0], nm.aabb_min[1] + nm.aabb_max[1]) * 0.5;
         let ((x, y), _) = cell_of(middle);
         (-1..=1)

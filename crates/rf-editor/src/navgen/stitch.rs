@@ -60,6 +60,9 @@ pub struct NewPolygon {
 pub struct Stitched {
     /// Each old polygon's new index, if it stayed whole.
     pub kept: HashMap<u32, u32>,
+    /// The indices of the old ones' pieces, and of the new polygons.
+    pub made: Vec<u32>,
+    pub drawn: Vec<u32>,
     pub removed: usize,
     pub pieces: usize,
     pub added: usize,
@@ -76,6 +79,8 @@ const NO_AREA: u32 = 0xFFFF;
 const MAX_CORNERS: usize = 10;
 /// How far apart two corners' heights may be and still join.
 const JOIN_HEIGHT: f32 = 0.75;
+/// How far over or under what's there a polygon is drawn at most.
+pub(crate) const DRAWN_HEIGHT: f32 = 1.0;
 /// The edges' free space is in these steps (see the study in #6).
 pub(crate) const SPACE_STEP: f32 = 0.24;
 /// How near a cell's side a corner counts as on it (the game's are within
@@ -84,6 +89,8 @@ const BORDER_NEAR: f32 = 0.01;
 /// `EXTERNAL_EDGE` in an edge's flags: a border polygon's edge with nothing
 /// of its own cell across.
 const EXTERNAL_EDGE: u32 = 8;
+/// `HIGH_DROP_OVER_EDGE`.
+const HIGH_DROP: u32 = 4;
 
 #[derive(Clone, Debug)]
 enum Origin {
@@ -99,13 +106,25 @@ struct Poly {
     corners: Vec<Vec3>,
     attributes: NavmeshPolygon,
     origin: Origin,
-    /// A kept polygon's edges as they were.
+    /// A kept polygon's edges as they were, one per corner.
     old_edges: Vec<NavmeshEdge>,
+    /// Which of them are parts of one that got corners of its neighbours':
+    /// each part is joined anew.
+    parted: Vec<bool>,
     /// A border polygon's side of the cell: the way out of it.
     border: Option<Vec2>,
 }
 
 impl Poly {
+    /// A piece of an old polygon, or a new one.
+    fn made(corners: Vec<Vec3>, attributes: NavmeshPolygon, origin: Origin) -> Self {
+        Self { corners, attributes, origin, old_edges: Vec::new(), parted: Vec::new(), border: None }
+    }
+
+    fn kept(i: u32, corners: Vec<Vec3>, attributes: NavmeshPolygon, edges: Vec<NavmeshEdge>) -> Self {
+        Self { parted: vec![false; edges.len()], old_edges: edges, ..Self::made(corners, attributes, Origin::Kept(i)) }
+    }
+
     fn blocked(&self) -> bool {
         self.attributes.flags() & poly_flags::SWITCHED_OFF_FOR_PEDS != 0
     }
@@ -149,6 +168,11 @@ fn at(a: Vec3, b: Vec3, x: f32, y_axis: bool) -> Vec3 {
 pub fn clip_axis(c: &[Vec3], x: f32, y_axis: bool, below: bool) -> Vec<Vec3> {
     let coord = move |p: Vec3| if y_axis { p.y } else { p.x };
     clip(c, move |p| if below { coord(p) <= x } else { coord(p) >= x }, move |a, b| at(a, b, x, y_axis))
+}
+
+/// The part of a polygon (upright ones too) under a height, or over it.
+pub(crate) fn clip_height(c: &[Vec3], z: f32, below: bool) -> Vec<Vec3> {
+    clip(c, move |p| if below { p.z <= z } else { p.z >= z }, move |a, b| a.lerp(b, (z - a.z) / (b.z - a.z)))
 }
 
 /// A convex polygon cut by a grid of `size` from `origin`, into its convex
@@ -206,6 +230,31 @@ fn key(p: Vec3) -> (i64, i64) {
     ((p.x * 100.0).round() as i64, (p.y * 100.0).round() as i64)
 }
 
+/// How two polygons' corners are the same when their edges are joined.
+#[derive(Clone, Copy, PartialEq)]
+enum Same {
+    /// In the same centimetre from above, and a step apart at most.
+    Near,
+    /// The very same point: thin polygons have corners a centimetre apart.
+    Exactly,
+}
+
+impl Same {
+    fn key(self, p: Vec3) -> (i64, i64) {
+        match self {
+            Same::Near => key(p),
+            Same::Exactly => (p.x.to_bits() as i64, p.y.to_bits() as i64),
+        }
+    }
+
+    fn level(self, a: Vec3, b: Vec3) -> bool {
+        match self {
+            Same::Near => (a.z - b.z).abs() <= JOIN_HEIGHT,
+            Same::Exactly => a.z == b.z,
+        }
+    }
+}
+
 /// Whether a corner is on one of the region's sides.
 fn on_side(p: Vec3, r: &Region) -> bool {
     const E: f32 = 1e-3;
@@ -221,7 +270,9 @@ fn border_side(p: &NavmeshPolygon, c: &[Vec3], lo: Vec2, hi: Vec2) -> Option<Vec
     if p.flags() & (poly_flags::ZERO_AREA_STITCH_POLY_DLC | poly_flags::LIES_ALONG_EDGE_OF_MESH) == 0 || c.len() < 2 {
         return None;
     }
-    let all = |f: &dyn Fn(Vec3) -> f32, v: f32| c.iter().all(|p| (f(*p) - v).abs() < BORDER_NEAR);
+    // One in eight of the game's has a corner a little in, up to 8 cm.
+    let near = if p.flags() & poly_flags::ZERO_AREA_STITCH_POLY_DLC != 0 { 0.1 } else { BORDER_NEAR };
+    let all = |f: &dyn Fn(Vec3) -> f32, v: f32| c.iter().all(|p| (f(*p) - v).abs() < near);
     [(lo.x, Vec2::NEG_X), (hi.x, Vec2::X)]
         .into_iter()
         .find(|(v, _)| all(&|p| p.x, *v))
@@ -324,16 +375,16 @@ pub fn distance_to(c: &[Vec3], p: Vec2) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
-/// The polygon under a point, or the nearest within [`NEAR`], nearest its
+/// The polygon under a point, or the nearest within `reach`, nearest its
 /// height (2 m at most).
-pub fn nearest_polygon<'a>(polys: impl Iterator<Item = &'a [Vec3]>, p: Vec3) -> Option<usize> {
+pub fn nearest_polygon<'a>(polys: impl Iterator<Item = &'a [Vec3]>, p: Vec3, reach: f32) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for (i, c) in polys.enumerate() {
         if c.len() < 3 {
             continue;
         }
         let d2 = distance_to(c, p.truncate());
-        if d2 > NEAR {
+        if d2 > reach {
             continue;
         }
         let z = c.iter().map(|v| v.z).sum::<f32>() / c.len() as f32;
@@ -347,9 +398,9 @@ pub fn nearest_polygon<'a>(polys: impl Iterator<Item = &'a [Vec3]>, p: Vec3) -> 
 }
 
 /// The polygon of `polys` under a point (see [`nearest_polygon`]).
-fn polygon_under(polys: &[Poly], p: Vec3) -> Option<usize> {
+fn polygon_under(polys: &[Poly], p: Vec3, reach: f32) -> Option<usize> {
     // Not on a border polygon: it has no area to stand on.
-    nearest_polygon(polys.iter().map(|q| if q.border.is_some() { &[][..] } else { q.corners.as_slice() }), p)
+    nearest_polygon(polys.iter().map(|q| if q.border.is_some() { &[][..] } else { q.corners.as_slice() }), p, reach)
 }
 
 /// `centroid_x` and `centroid_y` as the game has them: where the corners'
@@ -369,8 +420,6 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
     else {
         return Err("the navmesh has no polygons".into());
     };
-    let n_areas = (nm.adj_area_ids_count as usize).min(32);
-    let own = nm.adj_area_ids[..n_areas].iter().position(|&a| a == nm.area_id).map(|i| i as u32);
     let mut report = Stitched::default();
     let (lo, hi) = (Vec2::new(nm.aabb_min[0], nm.aabb_min[1]), Vec2::new(nm.aabb_max[0], nm.aabb_max[1]));
 
@@ -395,7 +444,7 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
                 gone.insert(i);
                 stretches.extend(outward.into_iter().map(|(a, b)| Stretch { out: way_out, a, b, attributes: *p }));
             } else {
-                out.push(Poly { corners, attributes: *p, origin: Origin::Kept(i), old_edges, border: Some(way_out) });
+                out.push(Poly { border: Some(way_out), ..Poly::kept(i, corners, *p, old_edges) });
             }
             continue;
         }
@@ -407,7 +456,7 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
             if n < 3 && in_heights && inside > 0 {
                 return Err("the box reaches the navmesh's side: keep it inside the cell".into());
             }
-            out.push(Poly { corners, attributes: *p, origin: Origin::Kept(i), old_edges, border: None });
+            out.push(Poly::kept(i, corners, *p, old_edges));
             continue;
         }
         gone.insert(i);
@@ -417,24 +466,12 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
         }
         for piece in outside_pieces(&corners, r) {
             report.pieces += 1;
-            out.push(Poly {
-                corners: piece,
-                attributes: *p,
-                origin: Origin::Piece,
-                old_edges: Vec::new(),
-                border: None,
-            });
+            out.push(Poly::made(piece, *p, Origin::Piece));
         }
     }
     for a in added {
         report.added += 1;
-        out.push(Poly {
-            corners: a.corners,
-            attributes: a.attributes,
-            origin: Origin::New,
-            old_edges: Vec::new(),
-            border: None,
-        });
+        out.push(Poly::made(a.corners, a.attributes, Origin::New));
     }
 
     // Along the region's sides, every polygon gets every corner there. The
@@ -493,42 +530,365 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
         }
         poly.corners = dedup(with);
     }
-    // Too many corners for the game: halved, along a diagonal.
-    let mut i = 0;
-    while i < out.len() {
-        if out[i].corners.len() > MAX_CORNERS && !matches!(out[i].origin, Origin::Kept(_)) {
-            let c = out[i].corners.clone();
-            let half = c.len() / 2;
-            let first: Vec<Vec3> = c[..=half].to_vec();
-            let mut second: Vec<Vec3> = c[half..].to_vec();
-            second.push(c[0]);
-            out[i].corners = first;
-            let mut other = out[i].clone();
-            other.corners = second;
-            out.push(other);
-            continue;
-        }
-        i += 1;
-    }
+    halve_big(&mut out, &mut gone);
 
     // The border polygons along the stretches the region reached, made again.
     let made: Vec<Poly> = stretches
         .iter()
-        .map(|s| Poly {
-            corners: border_polygon(s, &out),
-            attributes: s.attributes,
-            origin: Origin::New,
-            old_edges: Vec::new(),
-            border: Some(s.out),
-        })
+        .map(|s| Poly { border: Some(s.out), ..Poly::made(border_polygon(s, &out), s.attributes, Origin::New) })
         .collect();
     report.borders = made.len();
     out.extend(made);
+    rebuild(nm, out, &gone, (r.min, r.max), NEAR, Same::Near, report)
+}
+
+/// Halves the polygons with too many corners for the game, along a diagonal.
+/// An old one is then two pieces (and `gone`).
+fn halve_big(out: &mut Vec<Poly>, gone: &mut HashSet<u32>) {
+    let mut i = 0;
+    while i < out.len() {
+        if out[i].corners.len() <= MAX_CORNERS || out[i].border.is_some() {
+            i += 1;
+            continue;
+        }
+        let Some((first, second)) = halves(&out[i].corners) else {
+            i += 1;
+            continue;
+        };
+        if let Origin::Kept(old) = out[i].origin {
+            gone.insert(old);
+        }
+        let origin = if matches!(out[i].origin, Origin::New) { Origin::New } else { Origin::Piece };
+        let attributes = out[i].attributes;
+        out[i] = Poly::made(first, attributes, origin.clone());
+        out.push(Poly::made(second, attributes, origin));
+    }
+}
+
+/// A convex polygon cut along the diagonal that leaves the biggest smaller
+/// half (its corners may be on a line).
+pub(crate) fn halves(c: &[Vec3]) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+    let n = c.len();
+    let mut best: Option<(f32, usize, usize)> = None;
+    for i in 0..n {
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (a, b) = parts(c, i, j);
+            let smaller = signed_area(&a).min(signed_area(&b));
+            if best.is_none_or(|(s, ..)| smaller > s) {
+                best = Some((smaller, i, j));
+            }
+        }
+    }
+    best.filter(|(s, ..)| *s > 0.0).map(|(_, i, j)| parts(c, i, j))
+}
+
+/// The two sides of the diagonal from corner `i` to `j`.
+fn parts(c: &[Vec3], i: usize, j: usize) -> (Vec<Vec3>, Vec<Vec3>) {
+    (c[i..=j].to_vec(), c[j..].iter().chain(&c[..=i]).copied().collect())
+}
+
+/// The edge a polygon's edge is, or is a part of: what's across it has the
+/// same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Side {
+    /// An old one, by its ends' vertices (the lower index first).
+    Old(u32, u32),
+    /// Where an old polygon was cut, by the cut's number.
+    Cut(u32),
+    /// A drawn polygon's.
+    Drawn,
+}
+
+impl Side {
+    pub fn old(a: u32, b: u32) -> Self {
+        Side::Old(a.min(b), a.max(b))
+    }
+}
+
+/// The corners put on an edge, from its ends `a` and `b`.
+#[derive(Clone, Debug)]
+pub(crate) struct Marks {
+    pub a: Vec3,
+    pub b: Vec3,
+    pub points: Vec<Vec3>,
+}
+
+impl Marks {
+    /// Those strictly between two corners on it, in order from the first. A
+    /// point isn't quite on the edge (the vertices are on a grid), so it's
+    /// where it is along the whole of it that counts.
+    pub fn between(&self, from: Vec3, to: Vec3) -> Vec<Vec3> {
+        let dir = (self.b - self.a).as_dvec3().truncate();
+        let at = |p: Vec3| (p - self.a).as_dvec3().truncate().dot(dir);
+        let (t0, t1) = (at(from), at(to));
+        let mut found: Vec<(f64, Vec3)> = self
+            .points
+            .iter()
+            .filter(|p| **p != from && **p != to)
+            .map(|p| (at(*p), *p))
+            .filter(|(t, _)| *t > t0.min(t1) && *t < t0.max(t1))
+            .collect();
+        found.sort_by(|x, y| x.0.total_cmp(&y.0));
+        found.dedup_by(|x, y| x.1 == y.1);
+        if t0 > t1 {
+            found.reverse();
+        }
+        found.into_iter().map(|(_, p)| p).collect()
+    }
+}
+
+/// A polygon to put in place of some, by [`replace_polygons`].
+#[derive(Clone, Debug)]
+pub(crate) struct Made {
+    /// Counter-clockwise from above, convex.
+    pub corners: Vec<Vec3>,
+    /// The edges from each corner.
+    pub sides: Vec<Side>,
+    pub attributes: NavmeshPolygon,
+    /// Drawn, rather than a piece of an old one.
+    pub drawn: bool,
+}
+
+/// Puts `made` in `nm` in place of the polygons `gone` (none of the
+/// border's). `marks` are the corners made on edges: every polygon with one,
+/// or a part of it, gets them, as the game's always have the same two corners
+/// as the ones across. The links' ends on the gone ones go on those now under
+/// them, within `link_reach`, or the links go.
+pub(crate) fn replace_polygons(
+    nm: &Navmesh,
+    gone: &HashSet<u32>,
+    made: Vec<Made>,
+    marks: &HashMap<Side, Marks>,
+    link_reach: f32,
+) -> Result<(Navmesh, Stitched), String> {
+    let (Some(verts), Some(inds), Some(polys), Some(edges)) =
+        (nm.vertex_positions(), nm.indices(), nm.polygons(), nm.edges())
+    else {
+        return Err("the navmesh has no polygons".into());
+    };
+    let (lo, hi) = (Vec2::new(nm.aabb_min[0], nm.aabb_min[1]), Vec2::new(nm.aabb_max[0], nm.aabb_max[1]));
+    let mut report = Stitched::default();
+    let mut gone = gone.clone();
+    let mut out: Vec<Poly> = Vec::with_capacity(polys.len() + made.len());
+    let mut near = (Vec2::MAX, Vec2::MIN);
+    let mut reach = |c: &[Vec3]| {
+        for p in c {
+            near = (near.0.min(p.truncate()), near.1.max(p.truncate()));
+        }
+    };
+    // Along the cells' sides, where drawn polygons come to the border's.
+    let mut along: Vec<Vec3> = made.iter().filter(|m| m.drawn).flat_map(|m| m.corners.iter().copied()).collect();
+    along.retain(|c| {
+        ((c.truncate() - lo).abs().min_element()).min((c.truncate() - hi).abs().min_element()) < BORDER_NEAR
+    });
+    let mut at_border: Vec<Vec3> = Vec::new();
+    for (i, p) in polys.iter().enumerate() {
+        let n = p.index_count() as usize;
+        let start = p.index_id as usize;
+        let corners: Vec<Vec3> = (0..n).map(|k| Vec3::from(p.vertex(k, &verts, &inds))).collect();
+        let border = border_side(p, &corners, lo, hi);
+        if gone.contains(&(i as u32)) && border.is_none() {
+            reach(&corners);
+            report.removed += 1;
+            continue;
+        }
+        gone.remove(&(i as u32));
+        let (mut with, mut old, mut parted) = (Vec::new(), Vec::new(), Vec::new());
+        for k in 0..n {
+            let (a, b) = (corners[k], corners[(k + 1) % n]);
+            let vertex = |k: usize| inds.get(start + k).copied().unwrap_or(0) as u32;
+            let on = match border {
+                // The stretch the next cell has too.
+                Some(way) if faces_out(a, b, way) => Vec::new(),
+                _ => {
+                    let marks = marks.get(&Side::old(vertex(k), vertex((k + 1) % n)));
+                    let mut on = marks.map_or_else(Vec::new, |m| m.between(a, b));
+                    if border.is_some() && !along.is_empty() && on.is_empty() {
+                        on = on_edge(a, b, along.iter().filter(|p| !corners.contains(p)));
+                    }
+                    on
+                }
+            };
+            with.push(a);
+            parted.extend(std::iter::repeat_n(!on.is_empty(), on.len() + 1));
+            old.extend(std::iter::repeat_n(edges.get(start + k).copied().unwrap_or_default(), on.len() + 1));
+            with.extend(on);
+        }
+        if border.is_some() && !along.is_empty() {
+            at_border.extend(&with);
+        }
+        let mut kept = Poly { border, parted, ..Poly::kept(i as u32, with, *p, old) };
+        if kept.parted.contains(&true) && border.is_none() && !blunt(&mut kept) {
+            gone.insert(i as u32);
+            continue;
+        }
+        out.push(kept);
+    }
+    for m in made {
+        reach(&m.corners);
+        let n = m.corners.len();
+        let mut with = Vec::with_capacity(n);
+        for k in 0..n {
+            let (a, b) = (m.corners[k], m.corners[(k + 1) % n]);
+            with.push(a);
+            with.extend(marks.get(&m.sides[k]).map_or_else(Vec::new, |s| s.between(a, b)));
+            if m.drawn && along.contains(&a) && along.contains(&b) {
+                with.extend(on_edge(a, b, at_border.iter().filter(|p| !m.corners.contains(p))));
+            }
+        }
+        let origin = if m.drawn {
+            report.added += 1;
+            Origin::New
+        } else {
+            report.pieces += 1;
+            Origin::Piece
+        };
+        let mut made = Poly::made(with, m.attributes, origin);
+        if blunt(&mut made) {
+            out.push(made);
+        }
+    }
+    if near.0.x > near.1.x {
+        return Err("nothing to change".into());
+    }
+    halve_big(&mut out, &mut gone);
+    rebuild(nm, out, &gone, near, link_reach, Same::Exactly, report)
+}
+
+/// Takes a polygon's points off: where it's thinner than the grid the corners
+/// are on, a cut across it makes the same corner on both its sides, and what's
+/// on them then meets. Returns whether there's still a polygon.
+fn blunt(p: &mut Poly) -> bool {
+    let mut k = 0;
+    while p.corners.len() >= 3 && k < p.corners.len() {
+        let n = p.corners.len();
+        let next = (k + 1) % n;
+        if p.corners[k] == p.corners[next] {
+            remove_corner(p, k);
+            k = 0;
+        } else if p.corners[k] == p.corners[(k + 2) % n] {
+            // From here out to the point and back: the edge after that stays.
+            for at in if next > k { [next, k] } else { [k, next] } {
+                remove_corner(p, at);
+            }
+            k = 0;
+        } else {
+            k += 1;
+        }
+    }
+    p.corners.len() >= 3
+}
+
+/// Takes a corner and the edge from it out.
+fn remove_corner(p: &mut Poly, k: usize) {
+    p.corners.remove(k);
+    if k < p.old_edges.len() {
+        p.old_edges.remove(k);
+        p.parted.remove(k);
+    }
+}
+
+/// The points strictly between the ends of an edge on the cell's side, at its
+/// height, in order.
+fn on_edge<'a>(a: Vec3, b: Vec3, points: impl Iterator<Item = &'a Vec3>) -> Vec<Vec3> {
+    const END: f32 = 0.001;
+    let ab = (b - a).truncate();
+    let len = ab.length();
+    if len < 2.0 * END {
+        return Vec::new();
+    }
+    let dir = ab / len;
+    let mut found: Vec<(f32, f32, Vec3)> = points
+        .filter_map(|&p| {
+            let ap = (p - a).truncate();
+            let (along, off) = (ap.dot(dir), dir.perp_dot(ap).abs());
+            let high = (p.z - (a.z + (b.z - a.z) * along / len)).abs();
+            // A few of the game's are 8 cm in.
+            (along > END && along < len - END && off < 0.1 && high <= DRAWN_HEIGHT).then_some((along, high, p))
+        })
+        .collect();
+    found.sort_by(|x, y| x.0.total_cmp(&y.0));
+    // Over one another, the one nearest the edge's height.
+    let mut out: Vec<(f32, f32, Vec3)> = Vec::new();
+    for f in found {
+        match out.last_mut() {
+            Some(l) if f.0 - l.0 < END => {
+                if f.1 < l.1 {
+                    *l = f;
+                }
+            }
+            _ => out.push(f),
+        }
+    }
+    out.into_iter().map(|(.., p)| p).collect()
+}
+
+/// The polygons in an order that keeps as many old indices as it can: the
+/// others go where the gone ones were, then after the last; places still
+/// empty get the last ones.
+fn arranged(polys: Vec<Poly>, before: usize) -> Vec<Poly> {
+    let mut places: Vec<Option<Poly>> = std::iter::repeat_with(|| None).take(before).collect();
+    let mut rest = Vec::new();
+    for p in polys {
+        match p.origin {
+            Origin::Kept(i) if (i as usize) < before => places[i as usize] = Some(p),
+            _ => rest.push(p),
+        }
+    }
+    let mut rest = rest.into_iter();
+    for place in places.iter_mut().filter(|p| p.is_none()) {
+        *place = rest.next();
+    }
+    places.extend(rest.map(Some));
+    let mut i = 0;
+    while i < places.len() {
+        if places[i].is_none() {
+            while places.last().is_some_and(|p| p.is_none()) {
+                places.pop();
+            }
+            if i < places.len() {
+                places.swap_remove(i);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    places.into_iter().flatten().collect()
+}
+
+/// The navmesh with the polygons `out` instead of its own (`gone` are the old
+/// ones not among them): its edges joined, its links put on them, and all
+/// the rest made again. `near` is the box where they changed, `link_reach`
+/// how far from its polygon a link's end may be once that went.
+fn rebuild(
+    nm: &Navmesh,
+    out: Vec<Poly>,
+    gone: &HashSet<u32>,
+    near: (Vec2, Vec2),
+    link_reach: f32,
+    same: Same,
+    mut report: Stitched,
+) -> Result<(Navmesh, Stitched), String> {
+    let polys = nm.polygons().ok_or("the navmesh has no polygons")?;
+    let out = arranged(out, polys.len());
+    if out.len() > NO_POLYGON as usize {
+        return Err(format!("{} polygons: a navmesh can have {} at most", out.len(), NO_POLYGON));
+    }
+    let n_areas = (nm.adj_area_ids_count as usize).min(32);
+    let own = nm.adj_area_ids[..n_areas].iter().position(|&a| a == nm.area_id).map(|i| i as u32);
 
     // The new indices of the old polygons kept whole.
     for (n, p) in out.iter().enumerate() {
-        if let Origin::Kept(o) = p.origin {
-            report.kept.insert(o, n as u32);
+        match p.origin {
+            Origin::Kept(o) => {
+                report.kept.insert(o, n as u32);
+            }
+            Origin::Piece => report.made.push(n as u32),
+            Origin::New if p.border.is_none() => report.drawn.push(n as u32),
+            Origin::New => {}
         }
     }
 
@@ -540,39 +900,64 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
     for (pi, p) in out.iter().enumerate().filter(|(_, p)| p.border.is_none()) {
         let n = p.corners.len();
         for k in 0..n {
-            by_edge.entry((key(p.corners[k]), key(p.corners[(k + 1) % n]))).or_default().push((pi, k));
+            by_edge.entry((same.key(p.corners[k]), same.key(p.corners[(k + 1) % n]))).or_default().push((pi, k));
         }
     }
     let mut neighbours: Vec<Vec<Option<usize>>> = out.iter().map(|p| vec![None; p.corners.len()]).collect();
+    // The joins as they were, between two old polygons.
+    let mut as_before: HashSet<(usize, usize)> = HashSet::new();
+    let mut to_join: Vec<(usize, usize)> = Vec::new();
     for (pi, p) in out.iter().enumerate().filter(|(_, p)| p.border.is_none()) {
-        let n = p.corners.len();
         #[allow(clippy::needless_range_loop)]
-        for k in 0..n {
+        for k in 0..p.corners.len() {
             if let Origin::Kept(_) = p.origin {
                 let e = p.old_edges[k];
                 let across = (Some(e.area_id1()) == own && e.poly_id1() != NO_POLYGON).then(|| e.poly_id1());
+                // A border polygon's edge got corners: something may have come
+                // between.
+                let between = |q: u32| {
+                    let q = report.kept.get(&q).map(|&x| &out[x as usize]);
+                    q.is_some_and(|q| q.border.is_some() && q.parted.contains(&true))
+                };
                 match across {
-                    Some(q) if !gone.contains(&q) => {
+                    Some(q) if !gone.contains(&q) && !p.parted[k] && !between(q) => {
                         neighbours[pi][k] = report.kept.get(&q).map(|&x| x as usize);
+                        as_before.insert((pi, k));
                         continue;
                     }
                     // Cut before (blocked, a wall...): stays so.
-                    None => continue,
-                    Some(_) => {}
+                    None if !p.parted[k] => continue,
+                    _ => {}
                 }
             }
-            let (a, b) = (p.corners[k], p.corners[(k + 1) % n]);
-            let found = by_edge.get(&(key(b), key(a))).and_then(|list| {
-                list.iter().copied().find(|&(qi, qk)| {
-                    let q = &out[qi];
-                    let (qa, qb) = (q.corners[qk], q.corners[(qk + 1) % q.corners.len()]);
-                    qi != pi
-                        && (qa.z - b.z).abs() <= JOIN_HEIGHT
-                        && (qb.z - a.z).abs() <= JOIN_HEIGHT
-                        && q.blocked() == p.blocked()
-                })
-            });
-            neighbours[pi][k] = found.map(|(qi, _)| qi);
+            to_join.push((pi, k));
+        }
+    }
+    for (pi, k) in to_join {
+        if neighbours[pi][k].is_some() {
+            continue;
+        }
+        let p = &out[pi];
+        let (a, b) = (p.corners[k], p.corners[(k + 1) % p.corners.len()]);
+        let found = by_edge.get(&(same.key(b), same.key(a))).and_then(|list| {
+            list.iter().copied().find(|&(qi, qk)| {
+                let q = &out[qi];
+                let (qa, qb) = (q.corners[qk], q.corners[(qk + 1) % q.corners.len()]);
+                qi != pi
+                    && same.level(qa, b)
+                    && same.level(qb, a)
+                    && q.blocked() == p.blocked()
+                    && (same == Same::Near || neighbours[qi][qk].is_none())
+            })
+        });
+        if let Some((qi, qk)) = found {
+            neighbours[pi][k] = Some(qi);
+            // With the very same corners, one that had nothing across too: the
+            // game has none such, but around blocked polygons. And of some
+            // over one another, each gets one.
+            if same == Same::Exactly {
+                neighbours[qi][qk] = Some(pi);
+            }
         }
     }
 
@@ -586,28 +971,32 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
             if faces_out(a, b, way_out) {
                 continue;
             }
-            // A kept one's edge stays as it was, unless what it joined went.
+            // A kept one's edge stays as it was, unless what it joined went, or
+            // a polygon put in by hand comes to it.
+            let mut only_opening = false;
             if let Origin::Kept(_) = out[si].origin {
                 let e = out[si].old_edges[k];
                 let across = (Some(e.area_id1()) == own && e.poly_id1() != NO_POLYGON).then(|| e.poly_id1());
                 match across {
-                    Some(q) if !gone.contains(&q) => {
+                    Some(q) if !gone.contains(&q) && !out[si].parted[k] && !out[si].parted.contains(&true) => {
                         neighbours[si][k] = report.kept.get(&q).map(|&x| x as usize);
+                        as_before.insert((si, k));
                         continue;
                     }
-                    None => continue,
+                    None => only_opening = true,
                     Some(_) => {}
                 }
             }
             // A polygon's edge already joined (to another border polygon at
             // another height) isn't taken.
-            let found = by_edge.get(&(key(a), key(b))).and_then(|list| {
+            let found = by_edge.get(&(same.key(a), same.key(b))).and_then(|list| {
                 list.iter().copied().find(|&(qi, qk)| {
                     let q = &out[qi];
                     let (qa, qb) = (q.corners[qk], q.corners[(qk + 1) % q.corners.len()]);
                     neighbours[qi][qk].is_none()
-                        && (qa.z - a.z).abs() <= JOIN_HEIGHT
-                        && (qb.z - b.z).abs() <= JOIN_HEIGHT
+                        && (same == Same::Exactly || !only_opening)
+                        && same.level(qa, a)
+                        && same.level(qb, b)
                 })
             });
             if let Some((qi, qk)) = found {
@@ -619,13 +1008,31 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
 
     // Only joins both polygons have stay: a kept polygon's edge closed on
     // purpose (a wall, a blocked area) stays closed.
-    for pi in 0..out.len() {
-        for k in 0..neighbours[pi].len() {
-            if let Some(q) = neighbours[pi][k]
-                && !neighbours[q].contains(&Some(pi))
-            {
-                neighbours[pi][k] = None;
-            }
+    let one_way = |neighbours: &[Vec<Option<usize>>], pi: usize, k: usize| {
+        let Some(q) = neighbours[pi][k] else { return false };
+        if as_before.contains(&(pi, k)) && !out[q].parted.contains(&true) {
+            return !neighbours[q].contains(&Some(pi));
+        }
+        // Back along the same edge: of two polygons over one another, one is
+        // joined.
+        let (n, m) = (out[pi].corners.len(), out[q].corners.len());
+        let edge = [out[pi].corners[k], out[pi].corners[(k + 1) % n]].map(|c| same.key(c));
+        let border = out[pi].border.is_some() || out[q].border.is_some();
+        !(0..m).any(|j| {
+            let other = [out[q].corners[j], out[q].corners[(j + 1) % m]].map(|c| same.key(c));
+            neighbours[q][j] == Some(pi) && (other == [edge[1], edge[0]] || (border && other == edge))
+        })
+    };
+    loop {
+        let wrong: Vec<(usize, usize)> = (0..out.len())
+            .flat_map(|pi| (0..neighbours[pi].len()).map(move |k| (pi, k)))
+            .filter(|&(pi, k)| one_way(&neighbours, pi, k))
+            .collect();
+        if wrong.is_empty() {
+            break;
+        }
+        for (pi, k) in wrong {
+            neighbours[pi][k] = None;
         }
     }
 
@@ -646,7 +1053,7 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
             return report.kept.get(&(poly as u32)).map(|&x| x as u16);
         }
         let p = Vec3::from(pos.to_vec3(min, size));
-        let found = polygon_under(&out, p).map(|x| x as u16);
+        let found = polygon_under(&out, p, link_reach).map(|x| x as u16);
         if found.is_some() {
             report.links_moved += 1;
         }
@@ -737,7 +1144,7 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
                 .map(move |k| (p.corners[k].truncate(), p.corners[(k + 1) % n].truncate()))
         })
         .collect();
-    let near = |p: Vec2| p.x > r.min.x - 8.0 && p.x < r.max.x + 8.0 && p.y > r.min.y - 8.0 && p.y < r.max.y + 8.0;
+    let near = |p: Vec2| p.cmpgt(near.0 - 8.0).all() && p.cmplt(near.1 + 8.0).all();
     let space = |p: Vec2| -> u32 {
         let d = open
             .iter()
@@ -763,6 +1170,10 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
                 };
                 match neighbours[pi][k] {
                     Some(q) => {
+                        if e.poly_id1() == NO_POLYGON {
+                            // Not the cell's edge nor a drop any more, if it was.
+                            e.set_flags(e.flags() & !(EXTERNAL_EDGE | HIGH_DROP));
+                        }
                         e.set_area_id1(own);
                         e.set_area_id2(own);
                         e.set_poly_id1(q as u32);
@@ -787,6 +1198,9 @@ pub fn replace_region(nm: &Navmesh, r: &Region, added: Vec<NewPolygon>) -> Resul
             .collect();
         let mut poly = p.attributes;
         poly.set_area_id(nm.area_id as u16);
+        if matches!(p.origin, Origin::Piece) && crate::navverts::shape(&p.corners).0 < crate::navverts::SMALL_AREA {
+            poly.set_flags(poly.flags() | poly_flags::SMALL);
+        }
         let corners: Vec<[f32; 3]> = p.corners.iter().map(|c| c.to_array()).collect();
         let links = (!lists[pi].is_empty()).then_some(lists[pi].as_slice());
         builder.build_polygon(&mut poly, Some(&corners), &edges, links);

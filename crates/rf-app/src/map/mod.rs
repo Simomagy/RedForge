@@ -6,6 +6,7 @@ mod globals;
 pub mod ground;
 pub mod helpers;
 pub mod models;
+pub mod navdraw;
 pub mod tools;
 
 use std::collections::{HashMap, HashSet};
@@ -915,7 +916,11 @@ impl MapView {
                 highlight: tools.navmesh_highlight,
                 // Vertices are seen where the edges meet.
                 overlays: tools.navmesh_overlays
-                    | if tools.navmesh_vertices { helpers::navmesh::overlay::EDGES } else { 0 },
+                    | if tools.navmesh_vertices || tools.tool == Tool::Draw {
+                        helpers::navmesh::overlay::EDGES
+                    } else {
+                        0
+                    },
                 eye: camera.eye,
                 entities: &visible_models,
             };
@@ -1155,6 +1160,27 @@ impl MapView {
         self.helpers.navmesh_vertex(camera, tools::to_ndc(rect, at), reach, depth)
     }
 
+    /// Where a click would put a corner of what's drawn on the navmesh: on the
+    /// vertex or the edge near the mouse (true), or where it points.
+    fn draw_point(
+        &self,
+        camera: &rf_render::CameraView,
+        rect: egui::Rect,
+        at: egui::Pos2,
+        tools: &Tools,
+    ) -> Option<(Vec3, bool)> {
+        let point = tools.hover_point?;
+        let vertex = self.vertex_under(camera, rect, at, Some(point.distance(camera.eye)));
+        if let Some((p, _)) = vertex.and_then(|k| self.helpers.navmesh_vertex_place(k)) {
+            return Some((p, true));
+        }
+        let reach = glam::Vec2::new(rect.width(), rect.height()).max(glam::Vec2::ONE).recip() * 2.0 * EDGE_REACH;
+        match self.helpers.navmesh_edge(camera, tools::to_ndc(rect, at), reach, point) {
+            Some(p) => Some((p, true)),
+            None => Some((point, false)),
+        }
+    }
+
     /// The navmesh's vertices, when they're what's selected: those around the
     /// mouse, the selected ones and the hovered one. The ones that stay are
     /// drawn hollow.
@@ -1282,9 +1308,21 @@ impl MapView {
                 tools.tool = Tool::Select;
             }
         }
+        // Drawing on the navmesh: where a corner would go, and the clicks.
+        if tools.tool == Tool::Draw {
+            tools.draw.next = response.hover_pos().and_then(|p| self.draw_point(camera, rect, p, tools));
+            if response.clicked()
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                tools.draw_click(editor, camera, rect, p);
+            } else if response.secondary_clicked() {
+                tools.draw_back();
+            }
+        }
         // A click (no drag): select what's under it, or place there.
-        let clicked =
-            (response.clicked() || response.secondary_clicked()) && !tools.is_dragging() && tools.tool != Tool::Brush;
+        let clicked = (response.clicked() || response.secondary_clicked())
+            && !tools.is_dragging()
+            && !matches!(tools.tool, Tool::Brush | Tool::Draw);
         if clicked && let Some(pos) = response.interact_pointer_pos() {
             let ppp = rect.width() / targets.width as f32;
             let (x, y) = (((pos.x - rect.min.x) / ppp) as u32, ((pos.y - rect.min.y) / ppp) as u32);
@@ -1393,7 +1431,7 @@ impl MapView {
             (None, None) => None,
         };
         if let Some(name) = hovered
-            && !matches!(tools.tool, Tool::Place | Tool::Brush)
+            && !matches!(tools.tool, Tool::Place | Tool::Brush | Tool::Draw)
             && let Some(mouse) = response.hover_pos()
         {
             let font = egui::FontId::proportional(14.0);
@@ -1456,12 +1494,17 @@ impl MapView {
                 }
             }
         }
+        if tools.tool == Tool::Draw {
+            tools.paint_draw(&painter, camera, rect, response.hover_pos());
+        }
         tools.paint_gizmo(ui, rect);
     }
 }
 
 /// How near the mouse a navmesh vertex is hovered and clicked, in points.
 const VERTEX_REACH: f32 = 14.0;
+/// How near an edge what's drawn goes on it.
+const EDGE_REACH: f32 = 9.0;
 
 /// The place tool's note by the mouse: the ymap or interior a click puts the
 /// object in, and a warning when the point is in the rooms of an interior

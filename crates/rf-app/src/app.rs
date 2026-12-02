@@ -1813,6 +1813,13 @@ impl eframe::App for RedForgeApp {
                             {
                                 self.tools.drop = true;
                             }
+                            if ui
+                                .add_enabled(any, egui::Button::new("Cut the navmesh under it"))
+                                .on_hover_text(crate::map::navdraw::CUT_UNDER)
+                                .clicked()
+                            {
+                                self.tools.cut_navmesh_under(ed);
+                            }
                             ui.separator();
                             if ui
                                 .add_enabled(any, egui::Button::new("Edit in Blender").shortcut_text("Ctrl+B"))

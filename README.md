@@ -50,8 +50,9 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
 - **Ambient mask volumes**: switch off the game's where a building was
   removed or moved (the dark patch it leaves), or edit, move, duplicate and
   delete them; edited zones are saved and exported with their textures.
-- **Navmeshes**: edit the game's navigation meshes polygon by polygon, move
-  their vertices, block areas off, or make them again from the collisions
+- **Navmeshes**: edit the game's navigation meshes polygon by polygon: move
+  their vertices, split, cut out, add and delete polygons, block areas off,
+  cut them under the objects you place, or make them again from the collisions
   around a new building or interior.
 - **Pause map editor**: draw roads, trails, railroads, building footprints
   (from shapes, or freehand with straight and curved sides), labels (in the
@@ -139,7 +140,7 @@ select it for its fields in Properties.
 | Entity | The map's entities (the default) |
 | Light | The entities' lights, picked by their reach |
 | Physics | The collisions around you, the world's and the entities', by material |
-| Navmesh | The navigation meshes around you: select polygons to edit their flags, or block them off so no path goes in or out; move them, or single vertices (N), with the gizmo |
+| Navmesh | The navigation meshes around you: select polygons to edit their flags, or block them off so no path goes in or out; move them, or single vertices (N), with the gizmo, and draw on them to split, cut out and add |
 | Skeleton | The bones of the entities that have one |
 | Occlusion | The ymaps' box occluders and occlude models |
 | Interior Instance | The interiors' rooms, portals and time cycle modifiers |

@@ -4,7 +4,7 @@
 //! The controls follow the C# RedForge: right click selects (Ctrl adds or
 //! removes; a left click selects too), left drag looks around or drags the
 //! gizmo, Shift at the start of a gizmo drag drags copies. Q moves, E
-//! rotates, T scales, P places, B paints or erases grass, V goes back to
+//! rotates, T scales, P places, B paints or erases, V goes back to
 //! plain selecting, `.` switches between world and object axes. The editing keys (undo, copy, delete...)
 //! work wherever the focus is ([`Tools::edit_keys`]).
 
@@ -34,6 +34,8 @@ pub enum Tool {
     /// Dragging paints grass ([`Tools::grass`]), or trees and plants
     /// ([`Tools::props`]), or erases them.
     Brush,
+    /// Clicks draw on the navmesh ([`Tools::draw`]), in "Navmesh" mode.
+    Draw,
 }
 
 /// The snapping steps the C# offers.
@@ -76,6 +78,8 @@ pub struct Tools {
     pub navmesh_ground: bool,
     /// The navmeshes whose vertices are dragged, as they'd be now.
     pub navmesh_moving: Vec<(u32, Arc<ynv::Navmesh>)>,
+    /// What's drawn on the navmesh.
+    pub draw: super::navdraw::Draw,
     /// The vertex whose position is being dragged in Properties, and where
     /// to.
     pub navmesh_number: Option<(VertexRef, Vec3)>,
@@ -249,6 +253,7 @@ impl Default for Tools {
             navmesh_ground: false,
             navmesh_moving: Vec::new(),
             navmesh_number: None,
+            draw: Default::default(),
             navgen: Default::default(),
             navmesh_preview: None,
             selected_parts: Vec::new(),
@@ -291,6 +296,9 @@ impl Tools {
             self.selected_parts.clear();
             self.helper_preview.clear();
             self.navmesh_moving.clear();
+            if self.tool == Tool::Draw {
+                self.tool = Tool::Select;
+            }
         }
     }
 
@@ -722,6 +730,24 @@ impl Tools {
             self.helper_preview.clear();
             return;
         }
+        if self.mode == Mode::Navmesh {
+            let polys = crate::navmesh_props::selected(self);
+            if polys.is_empty() {
+                if !self.helper_selection.is_empty() {
+                    self.say("Select polygons to delete them (N)");
+                }
+                return;
+            }
+            self.finish_drag(editor);
+            match editor.delete_polygons(&polys) {
+                Ok(cut) => {
+                    self.forget_polygons();
+                    self.say(format!("Deleted {}", count(cut.removed, "polygon")));
+                }
+                Err(e) => self.fail(e),
+            }
+            return;
+        }
         let occluders = self.selected_occluders();
         if !occluders.is_empty() {
             self.finish_drag(editor);
@@ -833,7 +859,7 @@ impl Tools {
             Tool::Move => GizmoMode::all_translate(),
             Tool::Rotate => GizmoMode::all_rotate(),
             Tool::Scale => GizmoMode::all_scale(),
-            Tool::Select | Tool::Place | Tool::Brush => {
+            Tool::Select | Tool::Place | Tool::Brush | Tool::Draw => {
                 self.finish_drag(editor);
                 return false;
             }
@@ -1257,11 +1283,19 @@ impl Tools {
             self.select_vertices(editor, !self.navmesh_vertices);
             self.say(if self.navmesh_vertices { "Selecting vertices" } else { "Selecting polygons" });
         }
+        if self.tool == Tool::Draw {
+            if pressed(Key::Enter) && self.draw.points.len() >= 3 {
+                self.draw_finish(editor);
+            }
+            if pressed(Key::Backspace) {
+                self.draw_back();
+            }
+        }
         if pressed(Key::Period) {
             self.local = !self.local;
         }
         if pressed(Key::Escape) && !self.cancel_drag(editor) {
-            if self.tool == Tool::Place || self.tool == Tool::Brush {
+            if matches!(self.tool, Tool::Place | Tool::Brush | Tool::Draw) {
                 self.tool = Tool::Select;
             } else {
                 editor.select(Vec::new());
@@ -1326,7 +1360,7 @@ fn readout(tool: Tool, start: &Placement, now: &Placement) -> Option<String> {
             let s = now.scale / start.scale.max(Vec3::splat(1e-6));
             Some(format!("× {:.2}, {:.2}", s.x, s.z))
         }
-        Tool::Select | Tool::Place | Tool::Brush => None,
+        Tool::Select | Tool::Place | Tool::Brush | Tool::Draw => None,
     }
 }
 

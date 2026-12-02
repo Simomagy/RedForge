@@ -258,6 +258,18 @@ impl Helpers {
         self.navmesh.vertex_at(view, at, reach, depth)
     }
 
+    /// The place on a navmesh edge nearest a point of the view, within `reach`
+    /// of it and near `point`.
+    pub fn navmesh_edge(
+        &self,
+        view: &rf_render::CameraView,
+        at: glam::Vec2,
+        reach: glam::Vec2,
+        point: Vec3,
+    ) -> Option<Vec3> {
+        self.navmesh.edge_at(view, at, reach, point)
+    }
+
     /// The navmesh vertices the camera sees in a box of the view.
     pub fn navmesh_vertices_in(
         &self,

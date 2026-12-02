@@ -1,6 +1,7 @@
 //! The editor's side of making navmesh: a box of a navmesh cell made again
 //! from the collision under it, as one undo step.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
@@ -36,7 +37,7 @@ const THING: f32 = 3.0;
 
 /// The flags a generated polygon takes from the game's polygon under it:
 /// those about what's there, which collision doesn't say.
-const INHERITED: u64 = poly_flags::PAVEMENT
+pub(crate) const INHERITED: u64 = poly_flags::PAVEMENT
     | poly_flags::ROAD
     | poly_flags::BOARDWALK
     | poly_flags::MUDDY
@@ -69,6 +70,14 @@ pub struct Generated {
     pub neighbour_links_lost: usize,
     /// Cells the box crosses that have no navmesh.
     pub cells_without_navmesh: Vec<String>,
+}
+
+/// A navmesh made again: as it was, and the new indices of the polygons it
+/// kept.
+pub(crate) struct Changed {
+    pub name: u32,
+    pub old: Arc<Navmesh>,
+    pub kept: HashMap<u32, u32>,
 }
 
 /// Navmesh made in a box, not in the documents yet: to look at, then
@@ -159,9 +168,9 @@ impl Flat {
         best.map(|(_, i)| i)
     }
 
-    /// The polygon under a point, or the nearest within a metre.
-    fn nearest(&self, p: Vec3) -> Option<usize> {
-        stitch::nearest_polygon(self.corners.iter().map(|c| c.as_slice()), p)
+    /// The polygon under a point, or the nearest within `reach`.
+    fn nearest(&self, p: Vec3, reach: f32) -> Option<usize> {
+        stitch::nearest_polygon(self.corners.iter().map(|c| c.as_slice()), p, reach)
     }
 }
 
@@ -394,8 +403,6 @@ impl Editor {
         let mut generated = Generated { triangles: triangles.len(), ..Default::default() };
         let mut from: Vec<(u32, Arc<Navmesh>)> = Vec::new();
         let mut current: Vec<(u32, Navmesh)> = Vec::new();
-        // Each changed navmesh, its cell, as it was, and what happened to it.
-        type Changed = (u32, (i32, i32), Arc<Navmesh>, Stitched);
         let mut changed: Vec<Changed> = Vec::new();
         let ((x0, y0), _) = cell_of(region.min + Vec2::splat(0.01));
         let ((x1, y1), _) = cell_of(region.max - Vec2::splat(0.01));
@@ -439,81 +446,18 @@ impl Editor {
                 generated.navmeshes.push(file_name);
                 from.push((name, old.clone()));
                 current.push((name, nm));
-                changed.push((name, (cx, cy), old, stitched));
+                changed.push(Changed { name, old, kept: stitched.kept });
             }
         }
         if changed.is_empty() {
             return Err("no navmesh where the box is".into());
         }
 
-        // The special links of the cells around (and of each other) into the
-        // changed ones.
-        for (name, cell, old, stitched) in &changed {
-            let new_box = {
-                let nm = &current.iter().find(|(n, _)| n == name).expect("changed").1;
-                (nm.aabb_min, nm.extents3())
-            };
-            let after = Flat::new(&current.iter().find(|(n, _)| n == name).expect("changed").1);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    if (dx, dy) == (0, 0) {
-                        continue;
-                    }
-                    let other = joaat(&format!("navmesh[{}][{}]", (cell.0 + dx) * 3, (cell.1 + dy) * 3));
-                    let mut o = match current.iter().position(|(n, _)| *n == other) {
-                        Some(i) => current[i].1.clone(),
-                        None => {
-                            if self.data.stream_entry("ynv", other).is_none() && !self.navmeshes.contains_key(&other)
-                                || self.open_navmesh(other).is_err()
-                            {
-                                continue;
-                            }
-                            (*self.navmeshes[&other].root).clone()
-                        }
-                    };
-                    let Some(links) = o.special_links.as_mut() else { continue };
-                    let mut touched = false;
-                    for l in links.iter_mut() {
-                        for end in [0, 1] {
-                            let (area_id, poly, pos) = if end == 0 {
-                                (l.area_id1, &mut l.poly_id1, &mut l.position1)
-                            } else {
-                                (l.area_id2, &mut l.poly_id2, &mut l.position2)
-                            };
-                            if area_id as u32 != old.area_id {
-                                continue;
-                            }
-                            let world = Vec3::from(pos.to_vec3(old.aabb_min, old.extents3()));
-                            let now = match stitched.kept.get(&(*poly as u32)) {
-                                Some(&k) => Some(k as u16),
-                                None => after.nearest(world).map(|i| i as u16),
-                            };
-                            match now {
-                                Some(p) => {
-                                    if p != *poly {
-                                        generated.neighbour_links += 1;
-                                    }
-                                    *poly = p;
-                                }
-                                None => generated.neighbour_links_lost += 1,
-                            }
-                            *pos = NavmeshVertex::new(world.to_array(), new_box.0, new_box.1);
-                            touched = true;
-                        }
-                    }
-                    for l in links.iter_mut() {
-                        (l.poly_id1a, l.poly_id2a) = (l.poly_id1, l.poly_id2);
-                    }
-                    if touched {
-                        match current.iter().position(|(n, _)| *n == other) {
-                            Some(i) => current[i].1 = o,
-                            None => {
-                                from.push((other, self.navmeshes[&other].root.clone()));
-                                current.push((other, o));
-                            }
-                        }
-                    }
-                }
+        let others = self.relink(&changed, &mut current, stitch::NEAR);
+        (generated.neighbour_links, generated.neighbour_links_lost) = others;
+        for (name, _) in &current {
+            if !from.iter().any(|(n, _)| n == name) {
+                from.push((*name, self.navmeshes[name].root.clone()));
             }
         }
         Ok(MadeNavmesh {
@@ -522,6 +466,81 @@ impl Editor {
             navmeshes: current.into_iter().map(|(n, nm)| (n, Arc::new(nm))).collect(),
             from,
         })
+    }
+
+    /// Puts the special links of the cells around `changed` (and of each
+    /// other) that lead into them on their polygons now, in `current`, which
+    /// gets the navmeshes it changes: the ones under their ends, within
+    /// `reach`, for those whose polygon went. Returns how many are on
+    /// another polygon, and how many found none, which come out of the
+    /// polygons' lists.
+    pub(crate) fn relink(
+        &mut self,
+        changed: &[Changed],
+        current: &mut Vec<(u32, Navmesh)>,
+        reach: f32,
+    ) -> (usize, usize) {
+        let (mut moved, mut lost) = (0, 0);
+        for Changed { name, old, kept } in changed {
+            let now = &current.iter().find(|(n, _)| n == name).expect("changed").1;
+            let new_box = (now.aabb_min, now.extents3());
+            let same_box = new_box == (old.aabb_min, old.extents3());
+            let after = Flat::new(now);
+            for other in self.cells_around(old) {
+                let mut o = match current.iter().position(|(n, _)| *n == other) {
+                    Some(i) => current[i].1.clone(),
+                    None => {
+                        if self.open_navmesh(other).is_err() {
+                            continue;
+                        }
+                        (*self.navmeshes[&other].root).clone()
+                    }
+                };
+                let mut touched = false;
+                let mut out = HashSet::new();
+                for (li, l) in o.special_links.iter_mut().flatten().enumerate() {
+                    for (area, poly, same, pos) in [
+                        (l.area_id1, &mut l.poly_id1, &mut l.poly_id1a, &mut l.position1),
+                        (l.area_id2, &mut l.poly_id2, &mut l.poly_id2a, &mut l.position2),
+                    ] {
+                        if area as u32 != old.area_id {
+                            continue;
+                        }
+                        let world = Vec3::from(pos.to_vec3(old.aabb_min, old.extents3()));
+                        let to = kept.get(&(*poly as u32)).map(|k| *k as u16).or_else(|| {
+                            let found = after.nearest(world, reach).map(|i| i as u16);
+                            if found.is_none() {
+                                out.insert(li as u16);
+                            }
+                            // Out of the lists, it still must be a polygon's.
+                            found.or(Some(0))
+                        });
+                        let to = to.expect("a polygon");
+                        if to != *poly {
+                            moved += !out.contains(&(li as u16)) as usize;
+                            (*poly, *same) = (to, to);
+                            touched = true;
+                        }
+                        if !same_box {
+                            *pos = NavmeshVertex::new(world.to_array(), new_box.0, new_box.1);
+                            touched = true;
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    lost += out.len();
+                    crate::navmesh::unlist_links(&mut o, &out);
+                    touched = true;
+                }
+                if touched {
+                    match current.iter().position(|(n, _)| *n == other) {
+                        Some(i) => current[i].1 = o,
+                        None => current.push((other, o)),
+                    }
+                }
+            }
+        }
+        (moved, lost)
     }
 
     /// Puts navmesh made by [`Editor::make_navmesh`] in: one undo step. Not
