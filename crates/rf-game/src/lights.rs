@@ -1,5 +1,10 @@
 //! The lights archetypes carry: their `CExtensionDefLightEffect` extensions,
 //! read as the C# RedForge's `RDR2Light` reads them.
+//!
+//! An entity can carry the same extensions, to change its archetype's lights
+//! for itself: the game's interiors do it to keep a lamp on by day, or to dim
+//! one. Each of its lights names the archetype's light it stands for
+//! (`overrideHash`, that light's `lightId`) and has a `lightId` of its own.
 
 use rf_formats::formats::databag::DataBag;
 
@@ -36,6 +41,11 @@ pub struct LightEffect {
     pub time_flags: u32,
     pub flags: u32,
     pub bone_tag: u16,
+    /// `lightId`: what an entity's own light names to stand for this one.
+    pub id: u32,
+    /// `overrideHash`: for an entity's own light, the `lightId` of the
+    /// archetype's light it replaces; 0 for a light that replaces none.
+    pub overrides: u32,
 }
 
 /// `CExtensionDefLightEffect`'s class name hash.
@@ -72,11 +82,27 @@ impl LightEffect {
             time_flags: b.u32(0x8609_D52C),
             flags: b.u32(0x67D2_6872),
             bone_tag: b.i16(0x29D7_F7B0) as u16,
+            id: b.u32("lightId"),
+            overrides: b.u32("overrideHash"),
         }
     }
 }
 
-/// `EnsureLightInstances`: an archetype's lights, from its extensions.
+/// Whether an extension is a `CExtensionDefLightEffect`.
+pub fn is_light_effect(extension: &DataBag) -> bool {
+    extension.class_name() == LIGHT_EFFECT
+}
+
+/// The lights an entity shows: its archetype's, each replaced by the one of
+/// the entity's `own` that names it, then the entity's others.
+pub fn entity_lights(archetype: &[LightEffect], own: &[LightEffect]) -> Vec<LightEffect> {
+    let replaced = |l: &LightEffect| *own.iter().find(|o| o.overrides != 0 && o.overrides == l.id).unwrap_or(l);
+    let others = |o: &&LightEffect| o.overrides == 0 || !archetype.iter().any(|l| l.id == o.overrides);
+    archetype.iter().map(replaced).chain(own.iter().filter(others).copied()).collect()
+}
+
+/// `EnsureLightInstances`: an archetype's lights (or an entity's own), from
+/// its extensions.
 pub fn archetype_lights(archetype: &DataBag) -> Vec<LightEffect> {
     let mut out = Vec::new();
     for ext in archetype.bags(0xF17E_7F28).into_iter().flatten().flatten() {

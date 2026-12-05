@@ -1826,3 +1826,44 @@ fn prop_brush_erases_and_paints() {
     ed.end_stroke("Paint trees and plants");
     assert!(again <= made / 4, "{again} more");
 }
+
+#[test]
+fn light_hours_set_and_undone() {
+    use rf_editor::light_hours::ALWAYS;
+    let Some(mut ed) = editor() else { return };
+    let val = ed.world.places().into_iter().find(|(n, _)| n == "Valentine").unwrap().1;
+    settle(&mut ed, val);
+    // A lamp on by night only, in a ymap and in an interior: the archetype's lights come from the game's ytyp.
+    let night = |ed: &Editor, id: &EntityId| {
+        let archetype = ed.world.entity(*id).map(|e| e.archetype).unwrap_or_default();
+        let lights = ed.data().archetypes.get(&archetype).and_then(|a| a.lights.clone());
+        id.batch_instance().is_none()
+            && ed.world.entity_lights(*id).is_none()
+            && lights.is_some_and(|l| l.iter().all(|l| l.time_flags & ALWAYS != ALWAYS && l.id != 0))
+    };
+    let ids: Vec<EntityId> = ed.world.visible().iter().map(|e| e.id).collect();
+    let outdoors = ids.iter().copied().find(|id| id.interior_entity == u32::MAX && night(&ed, id));
+    let indoors = ids.iter().copied().find(|id| id.interior_entity != u32::MAX && night(&ed, id));
+    assert!(outdoors.is_some() || indoors.is_some(), "no lamp on by night only in Valentine");
+    for id in [outdoors, indoors].into_iter().flatten() {
+        let archetype = ed.world.entity(id).unwrap().archetype;
+        let of_archetype = ed.data().archetypes[&archetype].lights.clone().unwrap();
+        ed.set_light_hours(&[id], Some(ALWAYS));
+        let own = ed.world.entity_lights(id).expect("its own lights");
+        assert_eq!(own.len(), of_archetype.len());
+        assert!(own.iter().all(|l| l.time_flags == ALWAYS && of_archetype.iter().any(|a| a.id == l.overrides)));
+        let shown = rf_game::lights::entity_lights(&of_archetype, &own);
+        assert_eq!(shown.len(), of_archetype.len());
+        assert!(shown.iter().all(|l| l.active_at(12)));
+        // Noon only, then back to the archetype's, then all of it undone.
+        ed.set_light_hours(&[id], Some(1 << 12));
+        assert!(ed.world.entity_lights(id).unwrap().iter().all(|l| l.time_flags == 1 << 12));
+        ed.set_light_hours(&[id], None);
+        assert!(ed.world.entity_lights(id).is_none());
+        ed.undo();
+        assert!(ed.world.entity_lights(id).is_some());
+        ed.undo();
+        ed.undo();
+        assert!(ed.world.entity_lights(id).is_none());
+    }
+}

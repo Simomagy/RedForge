@@ -26,8 +26,8 @@ pub mod autosave;
 pub mod batches;
 pub mod fog;
 pub mod grass;
-pub mod props;
 pub mod interior;
+pub mod light_hours;
 pub mod lod;
 pub mod lodlights;
 pub mod navcut;
@@ -41,6 +41,7 @@ pub mod prebake;
 pub mod probe;
 pub mod progress;
 pub mod project;
+pub mod props;
 pub mod redm;
 pub mod save;
 pub mod zones;
@@ -247,7 +248,9 @@ impl Editor {
         // The game's own fonts for the pause map's labels (a few milliseconds).
         let mut pause_assets = pausemap::Assets::default();
         let library = pausemap::gfxfont::LIBRARIES.iter().find_map(|p| fs.find(p));
-        match library.map(|f| fs.extract(f).map_err(|e| e.to_string()).and_then(|d| pause_assets.fonts.add_game_fonts(&d))) {
+        match library
+            .map(|f| fs.extract(f).map_err(|e| e.to_string()).and_then(|d| pause_assets.fonts.add_game_fonts(&d)))
+        {
             Some(Ok(_)) => {}
             Some(Err(e)) => log::warn!("the game's fonts: {e}"),
             None => log::warn!("the game's fonts: no font_lib_efigs.gfx"),
@@ -1056,20 +1059,26 @@ impl Editor {
     /// of interior entities.
     pub fn select(&mut self, ids: Vec<EntityId>) {
         for id in &ids {
-            if let Err(e) = self.open(id.node) {
-                log::warn!("{e}");
-                continue;
-            }
-            // An interior entity's ytyp, or an interior instance's (to list its entities).
-            if let Some(def) = lod::entities(&self.maps[&id.node].root).get(id.entity as usize).cloned().flatten()
-                && (id.interior_entity != u32::MAX || placement::is_mlo_instance(&def))
-                && let Some(a) = self.data.archetypes.get(&def.hash("archetypeName"))
-                && let Err(e) = self.open_types(a.ytyp)
-            {
-                log::warn!("{e}");
-            }
+            self.open_entity(*id);
         }
         self.selection = ids;
+    }
+
+    /// Opens what an entity is in, to read and change it: its ymap, and for
+    /// an interior entity or an interior instance (to list its entities) the
+    /// interior's ytyp.
+    fn open_entity(&mut self, id: EntityId) {
+        if let Err(e) = self.open(id.node) {
+            log::warn!("{e}");
+            return;
+        }
+        if let Some(def) = lod::entities(&self.maps[&id.node].root).get(id.entity as usize).cloned().flatten()
+            && (id.interior_entity != u32::MAX || placement::is_mlo_instance(&def))
+            && let Some(a) = self.data.archetypes.get(&def.hash("archetypeName"))
+            && let Err(e) = self.open_types(a.ytyp)
+        {
+            log::warn!("{e}");
+        }
     }
 
     /// Where an interior entity is defined (its ytyp must be open).
@@ -1275,6 +1284,38 @@ impl Editor {
     pub fn modify(&mut self, label: &str, mut f: impl FnMut(&mut DataBag)) {
         let ids: Vec<EntityId> = self.selection.iter().copied().filter(|id| self.is_editable(*id)).collect();
         self.change_entities(label, ids.into_iter(), |_, def| f(def));
+    }
+
+    /// The light extensions of an archetype, from its ytyp (the one being
+    /// edited, or the game's).
+    fn light_extensions(&self, archetype: u32) -> Vec<DataBag> {
+        let Some(a) = self.data.archetypes.get(&archetype) else { return Vec::new() };
+        let read = || Meta::read(&self.fs.extract_loose(a.ytyp).ok()?).ok()?.root.map(Arc::new);
+        let Some(root) = self.types.get(&a.ytyp).map(|d| d.root.clone()).or_else(read) else { return Vec::new() };
+        let of = interior::archetypes(&root).get(a.index as usize).and_then(Option::as_ref);
+        of.map(light_hours::extensions).unwrap_or_default()
+    }
+
+    /// Sets the hours the lights of entities are on (a bit an hour), by
+    /// giving each its own copies of its archetype's lights; `None` takes
+    /// them away, and the entities have their archetypes' hours again.
+    pub fn set_light_hours(&mut self, ids: &[EntityId], hours: Option<u32>) {
+        // (a light picked in the Light mode is of an entity that isn't selected)
+        for id in ids.iter().filter(|id| id.batch_instance().is_none()) {
+            self.open_entity(*id);
+        }
+        let mut of: HashMap<u32, Vec<DataBag>> = HashMap::new();
+        for id in ids {
+            if let Some(a) = self.entity_def(*id).map(|d| d.hash("archetypeName")) {
+                of.entry(a).or_insert_with(|| self.light_extensions(a));
+            }
+        }
+        let plain = |id: &EntityId| id.batch_instance().is_none() && self.is_editable(*id);
+        let ids: Vec<EntityId> = ids.iter().copied().filter(plain).collect();
+        self.change_entities("Light hours", ids.into_iter(), |_, def| {
+            let archetype = of.get(&def.hash("archetypeName")).map_or(&[][..], Vec::as_slice);
+            light_hours::set(def, archetype, hours);
+        });
     }
 
     fn change_entities(

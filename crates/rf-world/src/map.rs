@@ -41,6 +41,8 @@ pub(crate) struct EntityDef {
     /// For an MLO instance: `defaultEntitySets`.
     pub default_entity_sets: Option<Vec<u32>>,
     pub is_mlo: bool,
+    /// Its own light extensions' lights, which change its archetype's.
+    pub lights: Option<Arc<[rf_game::lights::LightEffect]>>,
 }
 
 impl EntityDef {
@@ -61,6 +63,7 @@ impl EntityDef {
             tint: b.u32(0x3C85_2527),           // "tintValue"
             default_entity_sets: is_mlo.then(|| b.hashes(0x53DF_8649).map(<[u32]>::to_vec)).flatten(),
             is_mlo,
+            lights: Some(rf_game::lights::archetype_lights(b)).filter(|l| !l.is_empty()).map(Arc::from),
         }
     }
 
@@ -103,6 +106,8 @@ pub(crate) struct Entity {
     pub tint: u32,
     /// A time archetype's `timeFlags`.
     pub time_flags: Option<u32>,
+    /// The entity's own lights (see [`rf_game::lights::entity_lights`]).
+    pub lights: Option<Arc<[rf_game::lights::LightEffect]>>,
     /// For an MLO instance: its index in [`MapData::interiors`].
     pub interior: Option<u32>,
     /// False for an entity that couldn't be read (kept so indices match the file).
@@ -125,6 +130,7 @@ impl Entity {
             lod_level: 0,
             tint: 0,
             time_flags: None,
+            lights: None,
             interior: None,
             valid: false,
         }
@@ -157,6 +163,7 @@ impl Entity {
             lod_level: engine_lod_level(def.lod_level),
             tint: def.tint,
             time_flags: arch.filter(|a| a.class == Archetype::TIME_CLASS).map(|a| a.time_flags),
+            lights: def.lights.clone(),
             interior: None,
             valid: true,
         }

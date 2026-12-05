@@ -238,6 +238,13 @@ impl World {
         })
     }
 
+    /// The lights an entity has of its own, which change its archetype's (see
+    /// [`rf_game::lights::entity_lights`]); `None` for one with only its
+    /// archetype's.
+    pub fn entity_lights(&self, id: EntityId) -> Option<Arc<[rf_game::lights::LightEffect]>> {
+        self.find(id)?.lights.clone()
+    }
+
     /// Shows an entity with another transform until its map changes (for
     /// dragging, without rebuilding the map every frame).
     pub fn preview_transform(&mut self, id: EntityId, transform: [f32; 16]) {

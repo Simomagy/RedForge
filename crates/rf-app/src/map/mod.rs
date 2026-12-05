@@ -798,7 +798,14 @@ impl MapView {
             let Some(model) = self.models.get(e.archetype) else { continue };
             let t = Mat4::from_cols_array(&e.transform);
             if let Some(effects) = data.archetypes.get(&e.archetype).and_then(|a| a.lights.as_ref()) {
-                lights.extend(effects.iter().filter_map(|l| map_light(l, &t, &model, hour, &frustum)));
+                // With the entity's own in place of those they stand for.
+                match editor.as_deref().and_then(|ed| ed.world.entity_lights(e.id)) {
+                    Some(own) => {
+                        let shown = rf_game::lights::entity_lights(effects, &own);
+                        lights.extend(shown.iter().filter_map(|l| map_light(l, &t, &model, hour, &frustum)));
+                    }
+                    None => lights.extend(effects.iter().filter_map(|l| map_light(l, &t, &model, hour, &frustum))),
+                }
             }
             let (min, max) = (Vec3::from(model.min), Vec3::from(model.max));
             let centre = t.transform_point3((min + max) * 0.5);

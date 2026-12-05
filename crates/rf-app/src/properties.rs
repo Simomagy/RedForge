@@ -97,6 +97,72 @@ fn parts_ui(ui: &mut egui::Ui, parts: &[HelperPart]) {
     });
 }
 
+/// The hours as text: "always", "never", "18:00 to 06:00" for one stretch
+/// (through midnight too), or how many.
+fn hours_text(hours: u32) -> String {
+    let on = |h: u32| hours >> (h % 24) & 1 == 1;
+    let starts: Vec<u32> = (0..24).filter(|&h| on(h) && !on(h + 23)).collect();
+    match (hours.count_ones(), starts.as_slice()) {
+        (24, _) => "always".into(),
+        (0, _) => "never".into(),
+        (n, [start]) => format!("{start:02}:00 to {:02}:00", (start + n) % 24),
+        (n, _) => format!("{n} hours"),
+    }
+}
+
+/// The hours the lights of an entity are on (the last of `ids`), to change
+/// for all of them: each then has its own lights in place of its
+/// archetype's, as the game's interiors do it.
+fn light_hours_ui(ui: &mut egui::Ui, editor: &mut Editor, ids: &[EntityId]) {
+    use rf_editor::light_hours::ALWAYS;
+    let Some(&id) = ids.last().filter(|id| id.batch_instance().is_none()) else { return };
+    let Some(archetype) = editor.world.entity(id).map(|e| e.archetype) else { return };
+    let Some(of_archetype) = editor.data().archetypes.get(&archetype).and_then(|a| a.lights.clone()) else { return };
+    let own = editor.world.entity_lights(id);
+    let lights = match &own {
+        Some(own) => rf_game::lights::entity_lights(&of_archetype, own),
+        None => of_archetype.to_vec(),
+    };
+    let Some(hours) = lights.first().map(|l| l.time_flags & ALWAYS) else { return };
+    let differ = lights.iter().any(|l| l.time_flags & ALWAYS != hours);
+    let mut set = None;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Lights on");
+        ui.label(RichText::new(hours_text(hours)).strong());
+        ui.label(RichText::new(if own.is_some() { "(this one's own)" } else { "(its archetype's)" }).weak());
+    });
+    for row in 0..2u32 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            for h in row * 12..row * 12 + 12 {
+                let label = ui.selectable_label(hours >> h & 1 == 1, RichText::new(format!("{h:02}")).small());
+                if label.on_hover_text(format!("From {h:02}:00 to {h:02}:59")).clicked() {
+                    set = Some(Some(hours ^ (1 << h)));
+                }
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let always = ui.add_enabled(hours != ALWAYS || differ, egui::Button::new("Always").small());
+        if always.on_hover_text("On at every hour: for a crypt, a cave, a room with no window").clicked() {
+            set = Some(Some(ALWAYS));
+        }
+        let back = ui.add_enabled(own.is_some(), egui::Button::new("As its archetype").small());
+        if back.on_hover_text("Takes its own lights away: the hours of every object like it again").clicked() {
+            set = Some(None);
+        }
+    });
+    if differ {
+        ui.label(
+            RichText::new("Its lights have different hours: the first's are shown, a change sets them all.").weak(),
+        );
+    }
+    if let Some(hours) = set {
+        editor.set_light_hours(ids, hours);
+    }
+}
+
 impl Properties {
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, tools: Option<&mut Tools>) {
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
@@ -123,6 +189,10 @@ impl Properties {
                 }
                 Some(t) if !t.selected_parts.is_empty() => {
                     parts_ui(ui, &t.selected_parts);
+                    // A light's hours are its entity's.
+                    let of_lights: Vec<EntityId> =
+                        t.selected_parts.iter().filter_map(|p| crate::map::helpers::light_entity(&p.key)).collect();
+                    light_hours_ui(ui, editor, &of_lights);
                     self.occluder_ui(ui, editor, t);
                 }
                 Some(t) if t.mode == crate::map::helpers::Mode::Navmesh => {
@@ -315,6 +385,7 @@ impl Properties {
         self.room_ui(ui, editor, id);
         self.interior_flags_ui(ui, editor, id);
         self.placement_ui(ui, editor, id);
+        light_hours_ui(ui, editor, &selection);
         let tip = crate::map::navdraw::CUT_UNDER;
         self.cut_navmesh |= ui.button("Cut the navmesh under it").on_hover_text(tip).clicked();
         let Some(def) = editor.entity_def(id).cloned() else { return };

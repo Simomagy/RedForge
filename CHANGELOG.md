@@ -8,6 +8,21 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **The hours an object's lights are on** can be changed in Properties, under
+  **Lights on**: a button an hour, **Always**, and **As its archetype** to go
+  back. It shows for a selected object whose archetype has lights, and for a
+  light selected in the Light mode. Torches, candles and many of the game's
+  lamps are on by night only, which leaves a crypt or a cave dark by day. The
+  object gets its own copy of its archetype's lights, as the game's interiors
+  have them: each names the light it replaces (`overrideHash`) and has a
+  `lightId` of its own. A copy that names nothing, as one made by hand often
+  is, is put right at the first change: in the game such a light on a bone (a
+  bulkhead light's, a floor lamp's, a chandelier's) stayed dark.
+- The map and the Light mode show an object's own lights in place of those of
+  its archetype they replace: a lamp the game's interiors keep on by day is
+  on by day.
+
 ## [2.10.3] - 2026-12-03
 
 ### Added

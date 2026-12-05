@@ -236,6 +236,16 @@ verified:
 - **An opening in rock** gets a plain rectangular portal around its outline,
   a little into the rock. Pieces that cross the portal or are seen from
   outside go in limbo.
+- **Lamps dark by day**: a prop's lights have the hours they're on
+  (`timeFlags` of its archetype's `CLightAttrDef`s, a bit an hour), and
+  torches, candles and many lamps are on by night only. To keep one on in a
+  crypt or a cave, give the entity its own hours: Properties, **Lights on**
+  (the entity selected, or one of its lights in the Light mode). It writes
+  what the game's interiors have: a copy of the archetype's
+  `CExtensionDefLightEffect` in the entity's `extensions`, each light with
+  `overrideHash` set to the `lightId` of the light it replaces, a `lightId`
+  of its own, and no name. A copy with `overrideHash` 0 is a second light,
+  and one on a bone (`boneTag`) then stays dark in the game.
 - **Light**: an interior without an ambient mask volume (AMV) is lit as if
   outdoors, and its metals are black by day. One without a reflection probe
   reflects nothing of its own. The app's export bakes both for every interior

@@ -22,6 +22,7 @@ use rf_render::{GpuModel, HelperMesh};
 
 use crate::game::Game;
 use crate::viewers::Gpu;
+pub use entities::light_entity;
 pub use shapes::Shapes;
 
 /// `RDR2Map.GetSelectionModes`, in its order.

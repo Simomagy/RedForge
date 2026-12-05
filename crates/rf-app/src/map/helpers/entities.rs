@@ -35,12 +35,33 @@ type BoneMesh = (Arc<HelperMesh>, Arc<PartInfo>);
 struct ForModel<T> {
     model: Weak<GpuModel>,
     parts: Vec<T>,
+    /// The entity's own lights the parts were made with: kept, so that their
+    /// address (in the parts' key) isn't another's.
+    own: Option<Arc<[LightEffect]>>,
+}
+
+impl<T> ForModel<T> {
+    /// Whether the model is still there, and the lights: a map read again
+    /// after a change has others.
+    fn in_use(&self) -> bool {
+        self.model.strong_count() > 0 && self.own.as_ref().is_none_or(|o| Arc::strong_count(o) > 1)
+    }
 }
 
 #[derive(Default)]
 pub struct EntityParts {
-    lights: HashMap<(u32, usize), ForModel<LightMesh>>,
+    /// By archetype, model and the entity's own lights (0 without).
+    lights: HashMap<(u32, usize, usize), ForModel<LightMesh>>,
     bones: HashMap<usize, ForModel<BoneMesh>>,
+}
+
+/// The entity a light's key is of (what [`key`] was made from).
+pub fn light_entity(k: &HelperKey) -> Option<rf_world::EntityId> {
+    (k.mode == Mode::Light).then(|| rf_world::EntityId {
+        node: k.source,
+        entity: k.group,
+        interior_entity: (k.index >> 8).wrapping_sub(1),
+    })
 }
 
 /// An entity's place in a key: its index in the ymap, and with `sub` (a
@@ -82,6 +103,9 @@ fn light_info(l: &LightEffect, owner: String) -> PartInfo {
         fields.push(("Extents".into(), format!("{:.3}, {:.3}, {:.3}", l.extents[0], l.extents[1], l.extents[2])));
     }
     fields.push(("Hours on".into(), if hours.len() == 24 { "all".into() } else { hours.join(" ") }));
+    if l.overrides != 0 {
+        fields.push(("Of".into(), "this entity (in place of its archetype's)".into()));
+    }
     fields.push(("Flags".into(), format!("0x{:08X}", l.flags)));
     if l.bone_tag != 0 {
         fields.push(("Bone".into(), l.bone_tag.to_string()));
@@ -168,8 +192,8 @@ fn bone_octahedron(g: &mut Geometry, s: Vec3, w: f32) {
 
 impl EntityParts {
     pub fn collect(&mut self, mode: Mode, c: &Collect, shapes: &mut Shapes, out: &mut Vec<HelperPart>) {
-        self.lights.retain(|_, m| m.model.strong_count() > 0);
-        self.bones.retain(|_, m| m.model.strong_count() > 0);
+        self.lights.retain(|_, m| m.in_use());
+        self.bones.retain(|_, m| m.in_use());
         match mode {
             Mode::Light => self.lights(c, shapes, out),
             Mode::Skeleton => self.skeletons(c, out),
@@ -181,9 +205,16 @@ impl EntityParts {
         let data = c.game.data();
         for e in c.entities {
             let Some(effects) = data.archetypes.get(&e.archetype).and_then(|a| a.lights.clone()) else { continue };
-            let made = self.lights.entry((e.archetype, Arc::as_ptr(&e.model) as usize)).or_insert_with(|| {
+            // The entity's own stand for its archetype's.
+            let own = c.world.entity_lights(e.id);
+            let of_own = own.as_ref().map_or(0, |o| Arc::as_ptr(o) as *const u8 as usize);
+            let made = self.lights.entry((e.archetype, Arc::as_ptr(&e.model) as usize, of_own)).or_insert_with(|| {
                 let owner = c.game.hashes.name(e.archetype);
-                let parts = effects
+                let shown = match &own {
+                    Some(own) => rf_game::lights::entity_lights(&effects, own),
+                    None => effects.to_vec(),
+                };
+                let parts = shown
                     .iter()
                     .filter_map(|l| {
                         let (mesh, local) = light_mesh(c, shapes, l)?;
@@ -191,7 +222,7 @@ impl EntityParts {
                         Some(LightMesh { mesh, local, bone: l.bone_tag, reach: l.range + l.extents[1], info })
                     })
                     .collect();
-                ForModel { model: Arc::downgrade(&e.model), parts }
+                ForModel { model: Arc::downgrade(&e.model), parts, own: own.clone() }
             });
             for (i, l) in made.parts.iter().enumerate() {
                 let bone = (l.bone != 0).then(|| e.model.bones.iter().find(|b| b.0 == l.bone).map(|b| b.1)).flatten();
@@ -247,7 +278,7 @@ impl EntityParts {
                         (g.upload(c.gpu, false).expect("an octahedron"), Arc::new(info))
                     })
                     .collect();
-                ForModel { model: Arc::downgrade(&e.model), parts }
+                ForModel { model: Arc::downgrade(&e.model), parts, own: None }
             });
             for (i, ((mesh, info), b)) in made.parts.iter().zip(&e.model.skeleton).enumerate() {
                 let transform = e.transform * b.rest;
