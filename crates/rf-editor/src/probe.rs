@@ -1,4 +1,4 @@
-//! Reflection probes for interiors that have none.
+//! Reflection probes for interiors that have none: one a room.
 //!
 //! What a room's metals and glass reflect is a "deferred probe": a picture of
 //! the room from a point in it, taken in the six directions of a cube, that
@@ -16,11 +16,13 @@
 //! ([`texture_name`]); the probe itself is a `CReflectionProbeData` in a room
 //! of the interior.
 //!
-//! This draws one by casting a ray for every pixel against the interior's
-//! models, with their own textures.
+//! This draws one for each room by casting a ray for every pixel against
+//! the interior's models, with their textures: their own, or those of the
+//! project's texture dictionaries they have only the names of.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use glam::{Mat4, Vec2, Vec3};
@@ -35,7 +37,7 @@ use rf_formats::formats::ytd::{
     from_engine_format, srv_dimension, tile_mode,
 };
 use rf_formats::hash::HashIndex;
-use rf_formats::rsc8::{BlockMap, Rsc8Writer};
+use rf_formats::rsc8::{BlockMap, Rsc8Writer, read_resource};
 
 use crate::amv::{Mesh, Placed, is_proxy};
 use crate::lod;
@@ -146,8 +148,8 @@ impl Image {
 
 /// What a triangle is made of.
 pub struct Material {
-    /// Its colour map, if the model has it in it.
-    pub colour: Option<Image>,
+    /// Its colour map, if the model or a texture dictionary has it.
+    pub colour: Option<Arc<Image>>,
     /// Glass: seen through, and where light comes in.
     pub glass: bool,
 }
@@ -172,27 +174,104 @@ pub struct Scene {
 /// renderer takes them: `diffusetex`, `lyr0diffusetex`.
 const COLOUR_MAPS: [u32; 2] = [0xC8E8_C282, 0x3463_94EA];
 
+/// What a probe shows of a texture: the first of its mips no wider or higher.
+const TEXTURE_SIZE: usize = 512;
+
+/// The colour map of each of a drawable's shaders, in their order: the
+/// drawable's own copy (`Embedded`) or the texture it names (`External`).
+fn colour_maps(d: &DrawableBase) -> impl Iterator<Item = Option<&TextureBase>> {
+    let group = d.shader_group.as_ref();
+    let shaders = group.and_then(|g| g.shaders.as_deref()).unwrap_or_default();
+    let own = group.and_then(|g| g.texture_dictionary.as_ref()).and_then(|t| t.textures.as_deref());
+    shaders.iter().map(move |s| {
+        let params = s.as_ref().and_then(|s| s.parameters.as_ref()).and_then(|p| p.params.as_deref());
+        let map = params
+            .unwrap_or_default()
+            .iter()
+            .filter(|p| p.info.param_type() == ShaderParamType::Texture)
+            .find(|p| COLOUR_MAPS.contains(&p.info.name))
+            .and_then(|p| p.texture.as_ref());
+        map.and_then(|t| match t {
+            ShaderTexture::Embedded(i) => own?.get(*i)?.as_ref().map(|t| &t.base),
+            ShaderTexture::External(t) => Some(t),
+        })
+    })
+}
+
+/// The lowercase name of a texture with no pixels: a model exported with its
+/// textures in a dictionary of their own (a ytd) has only their names, or a
+/// copy of them with nothing in it, which the game looks for by name.
+fn wanted(t: &TextureBase) -> Option<String> {
+    t.data.is_none().then(|| t.name.as_deref().map(str::to_lowercase)).flatten().filter(|n| !n.is_empty())
+}
+
+/// What `dictionaries` (ytd files) have of the textures `wanted`, by their
+/// lowercase name: the first one's that has each. One that can't be read is
+/// passed over: what is in it is drawn without its colours.
+fn find_textures(
+    dictionaries: &[PathBuf],
+    mut wanted: HashSet<String>,
+    hashes: &HashIndex,
+) -> HashMap<String, Arc<Image>> {
+    let mut found = HashMap::new();
+    for path in dictionaries {
+        if wanted.is_empty() {
+            break;
+        }
+        let Ok(data) = std::fs::read(path) else { continue };
+        let Ok(dictionary) = read_resource(&data, |r, _| TextureDictionary::read(r, hashes)) else { continue };
+        for t in dictionary.textures.into_iter().flatten().flatten() {
+            let Some(name) = t.base.name.as_deref().map(str::to_lowercase) else { continue };
+            if wanted.contains(&name)
+                && let Some(image) = Image::of_texture(&t.base, TEXTURE_SIZE)
+            {
+                wanted.remove(&name);
+                found.insert(name, Arc::new(image));
+            }
+        }
+    }
+    found
+}
+
 impl Scene {
     /// The interior's own entities' models and those its ymap has around it,
-    /// among `files` (by the hash of their name), in the world's space.
-    pub fn of_interior(interior: &Placed, files: &HashMap<u32, PathBuf>, hashes: &HashIndex) -> Result<Self, String> {
+    /// among `files` (by the hash of their name), in the world's space. The
+    /// colour maps a model has only the names of are looked for in
+    /// `dictionaries` (ytd files), as the app's renderer finds them.
+    pub fn of_interior(
+        interior: &Placed,
+        files: &HashMap<u32, PathBuf>,
+        dictionaries: &[PathBuf],
+        hashes: &HashIndex,
+    ) -> Result<Self, String> {
         let placed = Placement::of_entity(interior.instance);
         let to_world = Mat4::from_rotation_translation(placed.orientation, placed.position);
         let cx = XmlContext { hashes, folder: None };
-        let mut scene =
-            Self { mesh: Mesh::new(Vec::new()), corners: Vec::new(), points: Vec::new(), materials: Vec::new() };
         let inside = lod::entities(interior.mlo).iter().flatten().map(|d| (d, to_world));
         let around =
             lod::entities(interior.map).iter().flatten().filter(|e| !is_mlo_instance(e)).map(|d| (d, Mat4::IDENTITY));
+        // Each model read once, however many entities have it.
+        let mut models: HashMap<&PathBuf, DrawableBase> = HashMap::new();
+        let mut entities: Vec<(&PathBuf, Mat4)> = Vec::new();
         for (def, parent) in inside.chain(around) {
             let Some(path) = files.get(&def.hash("archetypeName")) else { continue };
             if is_proxy(path, def.u32("flags")) {
                 continue;
             }
-            let read = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-            let data = std::fs::read(path).map_err(|e| read(&e))?;
-            let drawable = ydr::read(&data, &cx).map_err(|e| read(&e))?;
-            scene.add(&drawable.base, parent * Placement::of_entity(def).matrix());
+            if !models.contains_key(path) {
+                let read = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+                let data = std::fs::read(path).map_err(|e| read(&e))?;
+                models.insert(path, ydr::read(&data, &cx).map_err(|e| read(&e))?.base);
+            }
+            entities.push((path, parent * Placement::of_entity(def).matrix()));
+        }
+        let names = models.values().flat_map(colour_maps).filter_map(|t| wanted(t?)).collect();
+        let found = find_textures(dictionaries, names, hashes);
+        let mut scene =
+            Self { mesh: Mesh::new(Vec::new()), corners: Vec::new(), points: Vec::new(), materials: Vec::new() };
+        let mut made: HashMap<&PathBuf, HashMap<u16, u32>> = HashMap::new();
+        for (path, to) in entities {
+            scene.add(&models[path], to, &found, made.entry(path).or_default());
         }
         scene.mesh = Mesh::new(scene.points.clone());
         Ok(scene)
@@ -204,13 +283,11 @@ impl Scene {
 
     /// A drawable's triangles (its highest level of detail), through `to`.
     /// Decals are left out: they lie on what is under them.
-    fn add(&mut self, d: &DrawableBase, to: Mat4) {
+    /// `found` has the colour maps the drawable has only the names of, and
+    /// `made` the materials made of its shaders so far, by the shader's index:
+    /// each one is made when first met, once for all the entities of a model.
+    fn add(&mut self, d: &DrawableBase, to: Mat4, found: &HashMap<String, Arc<Image>>, made: &mut HashMap<u16, u32>) {
         let Some(lod) = d.lods.iter().flatten().next() else { return };
-        let group = d.shader_group.as_ref();
-        let shaders = group.and_then(|g| g.shaders.as_deref()).unwrap_or_default();
-        let textures = group.and_then(|g| g.texture_dictionary.as_ref()).and_then(|t| t.textures.as_deref());
-        // A material a shader of the drawable, made when first met.
-        let mut made: HashMap<u16, u32> = HashMap::new();
         let turn = to.inverse().transpose();
         for g in lod.models().flat_map(|m| m.geometries()) {
             let name = g.name.as_deref().unwrap_or_default();
@@ -222,15 +299,10 @@ impl Scene {
             let Some(position) = element(semantic::POSITION) else { continue };
             let (normal, uv) = (element(semantic::NORMAL), element(semantic::TEXCOORD));
             let material = *made.entry(g.shader_id).or_insert_with(|| {
-                let params =
-                    shaders.get(g.shader_id as usize).and_then(|s| s.as_ref()).and_then(|s| s.parameters.as_ref());
-                let maps = params.and_then(|p| p.params.as_deref()).unwrap_or_default().iter();
-                let mut maps = maps.filter(|p| p.info.param_type() == ShaderParamType::Texture);
-                let colour =
-                    maps.find(|p| COLOUR_MAPS.contains(&p.info.name)).and_then(|p| match p.texture.as_ref()? {
-                        ShaderTexture::Embedded(i) => Image::of_texture(&textures?.get(*i)?.as_ref()?.base, 512),
-                        ShaderTexture::External(t) => Image::of_texture(t, 512),
-                    });
+                let colour = colour_maps(d).nth(g.shader_id as usize).flatten().and_then(|t| match t.data {
+                    Some(_) => Image::of_texture(t, TEXTURE_SIZE).map(Arc::new),
+                    None => found.get(&wanted(t)?).cloned(),
+                });
                 self.materials.push(Material { colour, glass: name.contains("glass") });
                 self.materials.len() as u32 - 1
             });
@@ -547,20 +619,38 @@ pub fn probe_data(min: Vec3, max: Vec3, offset: Vec3, guid: u64) -> Option<DataB
     Some(probe)
 }
 
-/// Puts `probe` in the interior's first room after the one that is the whole
-/// of it (or in that one, if it is the only one).
-pub fn add_to_room(mlo: &mut DataBag, probe: DataBag) -> bool {
-    let Some(rooms) = mlo.bags_mut("rooms") else { return false };
-    let index = if rooms.len() > 1 { 1 } else { 0 };
-    let Some(room) = rooms.get_mut(index).and_then(|r| r.as_mut()) else { return false };
-    room.set_object("reflectionProbes", Some(Value::Bags(vec![Some(probe)])));
-    true
+/// The rooms of an interior that get a probe, each with its box: every room
+/// after the first, which is the whole of it (the outside, "limbo"), or that
+/// one for an interior with no other. A room with no size gets none.
+pub fn rooms(mlo: &DataBag) -> Vec<(usize, Vec3, Vec3)> {
+    let all = mlo.bags("rooms").unwrap_or_default();
+    let sized = |(i, r): (usize, &Option<DataBag>)| {
+        let r = r.as_ref()?;
+        let (min, max) = (Vec3::from(r.vec3("bbMin")), Vec3::from(r.vec3("bbMax")));
+        ((max - min).min_element() > 0.0).then_some((i, min, max))
+    };
+    let rooms: Vec<_> = all.iter().enumerate().skip(1).filter_map(sized).collect();
+    if rooms.is_empty() { all.iter().enumerate().take(1).filter_map(sized).collect() } else { rooms }
 }
 
-/// A probe made for an interior: what goes in its room, and its textures'
-/// four dictionaries, by file name.
+/// Gives the interior's rooms their probes (each with its room's index);
+/// how many went in.
+pub fn add_to_rooms(mlo: &mut DataBag, probes: Vec<(usize, DataBag)>) -> usize {
+    let Some(rooms) = mlo.bags_mut("rooms") else { return 0 };
+    let mut added = 0;
+    for (index, probe) in probes {
+        if let Some(room) = rooms.get_mut(index).and_then(|r| r.as_mut()) {
+            room.set_object("reflectionProbes", Some(Value::Bags(vec![Some(probe)])));
+            added += 1;
+        }
+    }
+    added
+}
+
+/// The probes made for an interior: what goes in its rooms (by the room's
+/// index), and their textures' dictionaries, four a probe, by file name.
 pub struct Baked {
-    pub data: DataBag,
+    pub probes: Vec<(usize, DataBag)>,
     pub dictionaries: Vec<(String, Vec<u8>)>,
 }
 
@@ -573,53 +663,172 @@ pub fn has_probe(mlo: &DataBag) -> bool {
         .any(|r| r.bags("reflectionProbes").is_some_and(|p| !p.is_empty()))
 }
 
-/// A probe for the whole of an interior (its first room's box), drawn from
-/// the middle of it at the height of the eyes, or from the nearest place to
-/// that which is indoors. `None` with no model of it among `files`.
+/// The heights a room is walked at: the bottoms of its portals (its doors,
+/// and what else opens into it), lowest first.
+fn levels(mlo: &DataBag, room: usize) -> Vec<f32> {
+    let portals = mlo.bags("portals").unwrap_or_default().iter().flatten();
+    let of_room = portals.filter(|p| p.u32("roomFrom") as usize == room || p.u32("roomTo") as usize == room);
+    let mut levels: Vec<f32> = of_room
+        .filter_map(|p| match p.object("corners") {
+            Some(Value::Vec4s(c)) if !c.is_empty() => Some(c.iter().map(|c| c[2]).fold(f32::MAX, f32::min)),
+            _ => None,
+        })
+        .collect();
+    levels.sort_by(f32::total_cmp);
+    levels
+}
+
+/// How high the eyes are over a floor, and how much room there is to be
+/// around them.
+const EYES: f32 = 1.6;
+const CLEAR: f32 = 0.4;
+
+/// Where a room is drawn from, in the interior's space (`placed` puts it in
+/// the world): at the height of the eyes over a floor of the room's box
+/// (`min` to `max`), indoors and with room around, as near the middle of the
+/// box as there is one. A floor at one of the room's `levels` (where its
+/// doors are) comes first: the bridge over a rift, not its bottom. A beam
+/// isn't a floor: there is floor a step away on every side. With no such
+/// place at all (stairs): the nearest to the middle of the box which is
+/// indoors, and away from the walls.
+fn stand(scene: &Scene, placed: &Placement, min: Vec3, max: Vec3, levels: &[f32]) -> Vec3 {
+    let to_world = |p: Vec3| placed.position + placed.orientation * p;
+    let (up, mesh) = (placed.orientation * Vec3::Z, scene.mesh());
+    // The floor under a place, no further down than `reach`: seen from above, and not glass.
+    let floor = |from: Vec3, reach: f32| {
+        let (d, id) = mesh.nearest(to_world(from), -up, reach)?;
+        let [a, b, c] = scene.points[id as usize];
+        let glass = scene.materials[scene.corners[id as usize].material as usize].glass;
+        Some((from.z - d, !glass && (b - a).cross(c - a).normalize_or_zero().dot(up) > 0.7))
+    };
+    let around = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y];
+    let good = |x: f32, y: f32, z: f32| {
+        let eyes = Vec3::new(x, y, z + EYES);
+        let wide = around.iter().all(|side| {
+            floor(Vec3::new(x, y, z + 0.5) + *side * CLEAR, 1.0).is_some_and(|(at, is)| is && (at - z).abs() < 0.3)
+        });
+        (wide
+            && eyes.z < max.z
+            && !mesh.blocked(to_world(Vec3::new(x, y, z + 0.05)), up, EYES + CLEAR)
+            && around.iter().all(|side| !mesh.blocked(to_world(eyes), placed.orientation * *side, CLEAR))
+            && crate::amv::indoors(mesh, to_world(eyes), REACH))
+        .then_some(eyes)
+    };
+    let steps = |lo: f32, hi: f32| {
+        (0..=((hi - lo) / 0.5) as u32).map(move |i| lo + 0.25 + i as f32 * 0.5).filter(move |v| *v < hi)
+    };
+    let middle = (min + max) * 0.5;
+    let mut columns: Vec<Vec2> =
+        steps(min.x, max.x).flat_map(|x| steps(min.y, max.y).map(move |y| Vec2::new(x, y))).collect();
+    columns.sort_by(|a, b| a.distance_squared(middle.truncate()).total_cmp(&b.distance_squared(middle.truncate())));
+    // Down a column, floor after floor; `walked`: only the floors at one of the room's levels.
+    let over_a_floor = |column: Vec2, walked: bool| {
+        let mut top = max.z - 0.02;
+        for _ in 0..64 {
+            let (z, is_floor) = floor(Vec3::new(column.x, column.y, top), top - min.z)?;
+            if is_floor
+                && (!walked || levels.iter().any(|l| (z - l).abs() < 1.0))
+                && let Some(eyes) = good(column.x, column.y, z)
+            {
+                return Some(eyes);
+            }
+            top = z - 0.05;
+            if top <= min.z {
+                break;
+            }
+        }
+        None
+    };
+    let free = |p: Vec3| {
+        (min.z..max.z).contains(&p.z)
+            && around.iter().all(|side| !mesh.blocked(to_world(p), placed.orientation * *side, CLEAR))
+            && crate::amv::indoors(mesh, to_world(p), REACH)
+    };
+    // Where the room is walked first: the floor in the middle at one of its levels, the middle over a
+    // level with no floor there (the room's floor may be a model's that isn't the interior's, the
+    // building's own; or the middle is between a bridge's boards), then such a floor elsewhere.
+    let over_a_level = |l: &f32| Some(Vec3::new(middle.x, middle.y, l + EYES)).filter(|p| free(*p));
+    let walked = (!levels.is_empty())
+        .then(|| {
+            over_a_floor(middle.truncate(), true)
+                .or_else(|| levels.iter().find_map(over_a_level))
+                .or_else(|| columns.iter().find_map(|c| over_a_floor(*c, true)))
+        })
+        .flatten();
+    if let Some(eyes) = walked {
+        return eyes;
+    }
+    // Then any floor, and the middle of the box over its bottom.
+    let eyes = Vec3::new(middle.x, middle.y, (min.z + EYES).min(middle.z.max(min.z + 0.5 * (max.z - min.z).min(3.2))));
+    let any = over_a_floor(middle.truncate(), false)
+        .or_else(|| Some(eyes).filter(|p| free(*p)))
+        .or_else(|| columns.iter().find_map(|c| over_a_floor(*c, false)));
+    if let Some(eyes) = any {
+        return eyes;
+    }
+    // The places to try: a grid of the box, nearest the eyes first, with room all around if there is
+    // one (a flight of stairs has no floor to stand on, and its middle may be right by a wall).
+    let mut places: Vec<Vec3> = steps(min.x, max.x)
+        .flat_map(|x| steps(min.y, max.y).flat_map(move |y| steps(min.z, max.z).map(move |z| Vec3::new(x, y, z))))
+        .collect();
+    places.push(eyes);
+    places.sort_by(|a, b| a.distance_squared(eyes).total_cmp(&b.distance_squared(eyes)));
+    let every_way: Vec<Vec3> = (0..27)
+        .filter(|i| *i != 13)
+        .map(|i| (Vec3::new((i % 3) as f32, (i / 3 % 3) as f32, (i / 9) as f32) - 1.0).normalize())
+        .collect();
+    let with_room = |p: &Vec3, room: f32| {
+        every_way.iter().all(|way| !mesh.blocked(to_world(*p), placed.orientation * *way, room))
+            && crate::amv::indoors(mesh, to_world(*p), REACH)
+    };
+    let found = [2.0 * CLEAR, CLEAR, 0.0].iter().find_map(|room| places.iter().find(|p| with_room(p, *room)));
+    found.copied().unwrap_or(eyes)
+}
+
+/// A probe for each room of an interior ([`rooms`]): the room's box, drawn
+/// from where one stands in it ([`stand`]). One for the whole of an interior
+/// would show every room what only one of them has around it: a church's
+/// nave the walls of its crypt, with no window. `room` is told each room's
+/// name as its turn comes. `None` with no model of it among `files`; the
+/// textures they name and haven't in them are looked for in `dictionaries`.
 pub fn bake_interior(
     interior: &Placed,
     files: &HashMap<u32, PathBuf>,
+    dictionaries: &[PathBuf],
     hashes: &HashIndex,
     progress: &Progress,
+    room: &mut dyn FnMut(&str),
 ) -> Result<Option<Baked>, String> {
-    let Some(whole) = interior.mlo.bags("rooms").and_then(|r| r.iter().flatten().next()) else { return Ok(None) };
-    let (min, max) = (Vec3::from(whole.vec3("bbMin")), Vec3::from(whole.vec3("bbMax")));
-    if (max - min).min_element() <= 0.0 {
+    let rooms = rooms(interior.mlo);
+    if rooms.is_empty() {
         return Ok(None);
     }
-    let scene = Scene::of_interior(interior, files, hashes)?;
+    let scene = Scene::of_interior(interior, files, dictionaries, hashes)?;
     if scene.is_empty() {
         return Ok(None);
     }
     let placed = Placement::of_entity(interior.instance);
-    let to_world = |p: Vec3| placed.position + placed.orientation * p;
-    let middle = (min + max) * 0.5;
-    let eyes = Vec3::new(middle.x, middle.y, (min.z + 1.6).min(middle.z.max(min.z + 0.5 * (max.z - min.z).min(3.2))));
-    // The places to try: a grid of the box, nearest the eyes first.
-    let steps = |lo: f32, hi: f32| {
-        (0..=((hi - lo) / 0.5) as u32).map(move |i| lo + 0.25 + i as f32 * 0.5).filter(move |v| *v < hi)
-    };
-    let mut places: Vec<Vec3> = steps(min.x, max.x)
-        .flat_map(|x| steps(min.y, max.y).flat_map(move |y| steps(min.z, max.z).map(move |z| Vec3::new(x, y, z))))
-        .collect();
-    places.sort_by(|a, b| a.distance_squared(eyes).total_cmp(&b.distance_squared(eyes)));
-    let from = std::iter::once(eyes)
-        .chain(places)
-        .find(|p| crate::amv::indoors(scene.mesh(), to_world(*p), REACH))
-        .unwrap_or(eyes);
-
-    let guid = crate::amv::uuid_for(interior.name(), 0);
-    let name = texture_name(guid, interior.name());
-    let Some(data) = probe_data(min, max, from - middle, guid) else { return Ok(None) };
-    let mut drawn = draw(&scene, to_world(from), SIZES[0].0, progress);
-    let mut dictionaries = Vec::new();
-    for (size, suffix) in SIZES {
-        while drawn.size > size {
-            drawn = drawn.halved();
+    let names = crate::interior::room_names(interior.mlo);
+    let mut baked = Baked { probes: Vec::new(), dictionaries: Vec::new() };
+    for (index, min, max) in rooms {
+        if progress.stopped() {
+            break;
         }
-        dictionaries.push((format!("{name}{suffix}.ytd"), dictionary(drawn.textures(name))));
+        room(names.get(index).map_or("", String::as_str));
+        let from = stand(&scene, &placed, min, max, &levels(interior.mlo, index));
+        let guid = crate::amv::uuid_for(interior.name(), index as u32);
+        let name = texture_name(guid, interior.name());
+        let Some(data) = probe_data(min, max, from - (min + max) * 0.5, guid) else { continue };
+        let mut drawn = draw(&scene, placed.position + placed.orientation * from, SIZES[0].0, progress);
+        for (size, suffix) in SIZES {
+            while drawn.size > size {
+                drawn = drawn.halved();
+            }
+            baked.dictionaries.push((format!("{name}{suffix}.ytd"), dictionary(drawn.textures(name))));
+        }
+        baked.probes.push((index, data));
     }
-    Ok(Some(Baked { data, dictionaries }))
+    Ok(Some(baked))
 }
 
 #[cfg(test)]
@@ -631,6 +840,92 @@ mod tests {
         // Tumbleweed's saloon and Benedict Point's shack: their probes' textures are in the game's files.
         assert_eq!(texture_name(0x4FB7_D4C2_5891_51A2, rf_formats::hash::joaat("tum_saloon_int")), 3_148_245_906);
         assert_eq!(texture_name(0x45EB_CCCE_0E6C_3645, rf_formats::hash::joaat("ben_shack_int")), 899_458_108);
+    }
+
+    /// A closed box, its walls seen from inside, with a steep ramp for a floor
+    /// and a screen across it just beside the middle: nowhere to stand.
+    #[test]
+    fn a_room_with_no_floor_is_drawn_from_away_from_its_walls() {
+        let (x, y, z) = (2.0, 4.0, 6.0);
+        let placed = Placement { position: Vec3::new(10.0, 20.0, 30.0), ..Default::default() };
+        let quad = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| {
+            let [a, b, c, d] = [a, b, c, d].map(|p| placed.position + Vec3::from(p));
+            [[a, b, c], [a, c, d]]
+        };
+        let points: Vec<[Vec3; 3]> = [
+            quad([0.0, 0.0, 0.0], [x, 0.0, 0.0], [x, y, z], [0.0, y, z]),
+            quad([0.0, 0.0, z + 3.0], [0.0, y, z + 3.0], [x, y, z + 3.0], [x, 0.0, z + 3.0]),
+            quad([0.0, 0.0, 0.0], [0.0, y, 0.0], [0.0, y, z + 3.0], [0.0, 0.0, z + 3.0]),
+            quad([x, 0.0, 0.0], [x, 0.0, z + 3.0], [x, y, z + 3.0], [x, y, 0.0]),
+            quad([0.0, 0.0, 0.0], [0.0, 0.0, z + 3.0], [x, 0.0, z + 3.0], [x, 0.0, 0.0]),
+            quad([0.0, y, 0.0], [x, y, 0.0], [x, y, z + 3.0], [0.0, y, z + 3.0]),
+            quad([0.0, 2.03, 0.0], [x, 2.03, 0.0], [x, 2.03, z], [0.0, 2.03, z]),
+        ]
+        .concat();
+        let corners = points.iter().map(|_| Corners { normals: [Vec3::Z; 3], uvs: [Vec2::ZERO; 3], material: 0 });
+        let scene = Scene {
+            mesh: Mesh::new(points.clone()),
+            corners: corners.collect(),
+            points,
+            materials: vec![Material { colour: None, glass: false }],
+        };
+        let eyes = stand(&scene, &placed, Vec3::ZERO, Vec3::new(x, y, z + 3.0), &[]);
+        let at = placed.position + eyes;
+        assert!(crate::amv::indoors(scene.mesh(), at, REACH), "{eyes}");
+        for k in 0..500 {
+            let z = 1.0 - (2 * k + 1) as f32 / 500.0;
+            let (sin, cos) = (k as f32 * 2.4).sin_cos();
+            let way = Vec3::new(cos, sin, 0.0) * (1.0 - z * z).sqrt() + Vec3::Z * z;
+            assert!(!scene.mesh().blocked(at, way, 0.35), "{eyes}: something towards {way}");
+        }
+    }
+
+    /// A model exported with its textures in a ytd of their own has only their
+    /// names (or copies with nothing in them): their pixels are found there,
+    /// whatever the case of the name, in the first dictionary that has them.
+    #[test]
+    fn a_texture_a_model_only_names_is_found_in_the_dictionaries() {
+        let texture = |name: &str, [r, g, b, a]: [u8; 4]| {
+            let file_format = from_engine_format(TextureFormat::A8R8G8B8);
+            let base = TextureBase {
+                name: Some(name.into()),
+                format: TextureFormat::A8R8G8B8,
+                width: 4,
+                height: 4,
+                depth: 1,
+                mip_levels: 1,
+                dimension: dimension::TEXTURE_2D,
+                tile_mode: tile_mode::STANDARD,
+                file_format,
+                block_stride: block_stride(file_format),
+                block_count: block_count(file_format, 4, 4, 1, 1, 0),
+                data: Some([b, g, r, a].repeat(16)),
+                ..Default::default()
+            };
+            let srv = ShaderResourceView { dimension: srv_dimension::TEXTURE_2D, ..Default::default() };
+            Texture { base, srv, ..Default::default() }
+        };
+        let write = |path: &std::path::Path, textures: Vec<Texture>| {
+            let mut dictionary = TextureDictionary::build(textures);
+            dictionary.block_map = Some(BlockMap::default());
+            let mut w = Rsc8Writer::new();
+            dictionary.write(&mut w);
+            std::fs::write(path, w.build(2)).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second, broken] = ["first.ytd", "second.ytd", "broken.ytd"].map(|n| dir.path().join(n));
+        write(&first, vec![texture("Other_AB", [255, 0, 0, 255])]);
+        write(&second, vec![texture("altar_ab", [0, 255, 0, 255]), texture("other_ab", [0, 0, 255, 255])]);
+        std::fs::write(&broken, b"not a dictionary").unwrap();
+
+        let named = TextureBase { name: Some("ALTAR_ab".into()), ..texture("", [0; 4]).base };
+        let named = TextureBase { data: None, ..named };
+        assert_eq!(wanted(&TextureBase { data: Some(vec![0; 64]), ..named.clone() }), None, "its own pixels");
+        let names = [wanted(&named).unwrap(), "other_ab".into(), "nowhere".into()].into();
+        let found = find_textures(&[broken, first, second], names, &HashIndex::new());
+        assert_eq!(found["altar_ab"].pixels[0], [0, 255, 0, 255]);
+        assert_eq!(found["other_ab"].pixels[0], [255, 0, 0, 255], "the first dictionary's");
+        assert!(!found.contains_key("nowhere"));
     }
 
     #[test]

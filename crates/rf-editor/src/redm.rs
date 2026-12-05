@@ -104,9 +104,9 @@ pub struct Exported {
     /// How many of the project's interiors got an ambient mask volume, baked
     /// into an `amv_zone_<n>.ymt` and `.ytd` (among `written`).
     pub volumes: usize,
-    /// How many of the project's interiors got a reflection probe: drawn
-    /// into four texture dictionaries (among `written`), and put in a room in
-    /// the ytyp that went out.
+    /// How many rooms of the project's interiors got a reflection probe: each
+    /// drawn into four texture dictionaries (among `written`), and put in its
+    /// room in the ytyp that went out.
     pub probes: usize,
     /// How many rooms got a time cycle without the fog outdoors ([`fog`]).
     pub rooms: usize,
@@ -176,8 +176,8 @@ pub fn export(
     // reflection probe has nothing of its own for them to reflect.
     let mut baked = amv::bake_project(files, *zone, hashes, ground, progress);
     progress.go_on()?;
-    // An interior with no reflection probe gets one: its textures, and its ytyp
-    // goes out with the probe in a room (the project's own file stays as it is).
+    // An interior with no reflection probe gets one a room: their textures, and
+    // its ytyp goes out with them in its rooms (the project's file stays as it is).
     for (path, with_probe) in baked.ytyps.drain(..) {
         if let Some((_, data, _)) = out.iter_mut().find(|(_, _, from)| **from == path) {
             *data = Some(with_probe);

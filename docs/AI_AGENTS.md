@@ -249,21 +249,24 @@ verified:
 - **Light**: an interior without an ambient mask volume (AMV) is lit as if
   outdoors, and its metals are black by day. One without a reflection probe
   reflects nothing of its own. The app's export bakes both for every interior
-  of the project that has none. By hand:
+  of the project that has none: one volume, and a probe for each room (a
+  single probe would show every room what one of them has around it). By hand:
 
   ```sh
   rf amv-bake my_int.ytyp --ymap my_int_placement.ymap -o stream/   # amv_zone_183.ymt + .ytd
-  rf probe-bake my_int.ytyp --ymap my_int_placement.ymap -o stream/ # the probe's four ytd
+  rf probe-bake my_int.ytyp --ymap my_int_placement.ymap -o stream/ # four ytd a room, and the ytyp with the probes
   ```
 
-  The ydr models next to the ytyp and the ymap are found by themselves;
-  others go after the ytyp. AMV zones: the game's own are 0 to 182, and a
-  streamed `amv_zone_N` replaces the whole zone N. The game loads them up to
-  the first number missing: 183 (the default), then 184 for a second resource
-  on the same server... With one missing, every interior after it is lit as
-  outdoors by day, whatever its time cycle. `rf amv-zones <resources folder>`
-  lists the numbers in use and writes `000_redforge_amv_zones`, a resource with
-  an empty zone for each of 183 to 250, which the maps' own replace.
+  The ydr models next to the ytyp and the ymap are found by themselves, and
+  for the probes the textures of the ytd files there that the models have
+  only the names of; others go after the ytyp. AMV zones: the game's own are
+  0 to 182, and a streamed `amv_zone_N` replaces the whole zone N. The game
+  loads them up to the first number missing: 183 (the default), then 184 for
+  a second resource on the same server... With one missing, every interior
+  after it is lit as outdoors by day, whatever its time cycle. `rf amv-zones
+  <resources folder>` lists the numbers in use and writes
+  `000_redforge_amv_zones`, a resource with an empty zone for each of 183 to
+  250, which the maps' own replace.
   **Two streamed files of the same name**: RedM uses the one of the resource
   whose name comes last in the alphabet, whatever the order in `server.cfg`
   (seen with these zones, and in its source). So keep that resource's name.

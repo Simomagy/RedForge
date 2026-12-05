@@ -800,9 +800,9 @@ pub struct ProjectBake {
     pub zone: Option<ZoneFiles>,
     /// How many interiors have a volume in it.
     pub volumes: usize,
-    /// How many interiors got a reflection probe.
+    /// How many rooms got a reflection probe.
     pub probes: usize,
-    /// The ytyps a probe was put in a room of: the project's file, and what
+    /// The ytyps probes were put in the rooms of: the project's file, and what
     /// goes out in its place.
     pub ytyps: Vec<(PathBuf, Vec<u8>)>,
     /// The probes' texture dictionaries, by file name.
@@ -859,8 +859,8 @@ impl Work {
 /// What a project's interiors need to be lit as the game's own are, for each
 /// interior its ytyps have and its ymaps place, from its models:
 ///
-/// - a reflection probe, for an interior with none in any room: its textures,
-///   and its ytyp with the probe in a room;
+/// - reflection probes, for an interior with none in any room: one a room,
+///   their textures, and its ytyp with the probes in its rooms;
 /// - a volume in zone `number`, unless the project has a zone of its own
 ///   among its files (it has seen to it): one numbered after the game's,
 ///   since a game zone edited (0 to [`LAST_GAME_ZONE`]) is about the game's
@@ -881,10 +881,11 @@ pub fn bake_project(
     let (paths, mut ytyps): (Vec<PathBuf>, Vec<DataBag>) = of_kind("ytyp").filter_map(read).unzip();
     let maps: Vec<DataBag> = of_kind("ymap").filter_map(read).map(|m| m.1).collect();
     let models = model_files(files.iter().cloned());
+    let dictionaries: Vec<PathBuf> = of_kind("ytd").cloned().collect();
     let mut out = ProjectBake::default();
 
     // The probes first: what is said of an interior's lighting below is with them in.
-    let mut probes: HashMap<u32, DataBag> = HashMap::new();
+    let mut probes: HashMap<u32, Vec<(usize, DataBag)>> = HashMap::new();
     let all = placed(&ytyps, &maps);
     let own_zone = files.iter().any(|f| crate::zones::own_number(f).is_some());
     // How long each thing takes, next to the others: of the probes, the pixels,
@@ -893,16 +894,17 @@ pub fn bake_project(
         true => vec![0.0; all.len()],
         false => all.iter().map(|i| i.volume(CELL).map_or(0.0, |v| v.cells.iter().product::<u32>() as f32)).collect(),
     };
-    let mut work = Work::new(of_volumes.iter().sum(), all.iter().filter(|i| !crate::probe::has_probe(i.mlo)).count());
-    for interior in all.iter().filter(|i| !crate::probe::has_probe(i.mlo)) {
+    let without = || all.iter().filter(|i| !crate::probe::has_probe(i.mlo));
+    let mut work = Work::new(of_volumes.iter().sum(), without().map(|i| crate::probe::rooms(i.mlo).len()).sum());
+    for interior in without() {
         let name = hashes.name(interior.name());
-        work.step(progress, format!("Reflections of {name}"), PROBE_WORK);
         if progress.stopped() {
             return out;
         }
-        match crate::probe::bake_interior(interior, &models, hashes, progress) {
+        let mut room = |room: &str| work.step(progress, format!("Reflections of {name}: {room}"), PROBE_WORK);
+        match crate::probe::bake_interior(interior, &models, &dictionaries, hashes, progress, &mut room) {
             Ok(Some(baked)) => {
-                probes.insert(interior.name(), baked.data);
+                probes.insert(interior.name(), baked.probes);
                 out.textures.extend(baked.dictionaries);
             }
             Ok(None) => out.notes.push(format!("{name}: no reflection probe, none of its models is in the project")),
@@ -912,11 +914,10 @@ pub fn bake_project(
     for (path, ytyp) in paths.iter().zip(ytyps.iter_mut()) {
         let mut changed = false;
         for mlo in interior::archetypes_mut(ytyp).into_iter().flatten().flatten() {
-            if let Some(probe) = probes.remove(&mlo.hash("name"))
-                && crate::probe::add_to_room(mlo, probe)
-            {
-                changed = true;
-                out.probes += 1;
+            if let Some(of_rooms) = probes.remove(&mlo.hash("name")) {
+                let added = crate::probe::add_to_rooms(mlo, of_rooms);
+                changed |= added > 0;
+                out.probes += added;
             }
         }
         if changed {

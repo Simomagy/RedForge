@@ -197,24 +197,26 @@ enum Command {
         #[arg(long)]
         list: bool,
     },
-    /// Draw a reflection probe for an interior (what its metals and glass
-    /// reflect): the four dictionaries of its textures, from the interior's
-    /// ytyp, the ymap placing it and the ydr models next to them.
+    /// Draw reflection probes for an interior (what its metals and glass
+    /// reflect), one a room: four dictionaries of textures each, and its ytyp
+    /// with them in its rooms, from the interior's ytyp, the ymap placing it
+    /// and the models (ydr) and texture dictionaries (ytd) next to them. With
+    /// --from or --guid, a single one.
     ProbeBake {
         /// The ytyp with the interior.
         ytyp: PathBuf,
         /// The ymap that places it.
         #[arg(long)]
         ymap: PathBuf,
-        /// More models (ydr) than those next to the ytyp and the ymap.
+        /// More models (ydr) and texture dictionaries (ytd) than those next to the ytyp and the ymap.
         models: Vec<PathBuf>,
         /// Output folder (default: next to the ytyp).
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Where it is drawn from in the interior's space, as x,y,z (default: the middle of its first room).
+        /// Where it is drawn from in the interior's space, as x,y,z (default: where one stands in each room).
         #[arg(long, value_parser = amv::triple::<f32>, allow_hyphen_values = true)]
         from: Option<[f32; 3]>,
-        /// The probe's guid, in hexadecimal (default: one from the interior's name).
+        /// The probe's guid, in hexadecimal (default: one from the interior's name and the room's place).
         #[arg(long, value_parser = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16))]
         guid: Option<u64>,
     },

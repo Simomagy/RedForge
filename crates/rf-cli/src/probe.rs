@@ -1,5 +1,6 @@
-//! `rf probe-bake`: a reflection probe for an interior, drawn from the models
-//! next to its files.
+//! `rf probe-bake`: reflection probes for an interior (one a room), drawn
+//! from the models next to its files, with the textures of the texture
+//! dictionaries there.
 
 use std::path::{Path, PathBuf};
 
@@ -37,21 +38,32 @@ pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
     let beside = folders
         .iter()
         .filter_map(|f| std::fs::read_dir(if f.as_os_str().is_empty() { Path::new(".") } else { f }).ok());
-    let files = amv::model_files(beside.flatten().flatten().map(|e| e.path()).chain(o.models.iter().cloned()));
-    let scene = Scene::of_interior(&interior, &files, hashes).map_err(anyhow::Error::msg)?;
+    let paths: Vec<PathBuf> = beside.flatten().flatten().map(|e| e.path()).chain(o.models.iter().cloned()).collect();
+    let files = amv::model_files(paths.iter().cloned());
+    let is_ytd = |p: &&PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ytd"));
+    let dictionaries: Vec<PathBuf> = paths.iter().filter(is_ytd).cloned().collect();
+    let scene = Scene::of_interior(&interior, &files, &dictionaries, hashes).map_err(anyhow::Error::msg)?;
     if scene.is_empty() {
         bail!("no model of the interior was found next to its files (its ydr files, named as its archetypes are)");
     }
     let dir = o.out.clone().unwrap_or_else(|| folders[0].clone());
     std::fs::create_dir_all(&dir)?;
     if o.from.is_none() && o.guid.is_none() {
-        // As an export does it: from the middle of the interior, and with its ytyp given the probe.
-        let baked = probe::bake_interior(&interior, &files, hashes, &Progress::default())
+        // As an export does it: a probe a room, and with its ytyp given them.
+        let mut room = |room: &str| eprintln!("drawing {room}");
+        let baked = probe::bake_interior(&interior, &files, &dictionaries, hashes, &Progress::default(), &mut room)
             .map_err(anyhow::Error::msg)?
-            .context("the interior's first room has no size")?;
+            .context("the interior has no room with a size")?;
         for (name, data) in &baked.dictionaries {
             std::fs::write(dir.join(name), data)?;
             println!("{}", dir.join(name).display());
+        }
+        let names = rf_editor::interior::room_names(interior.mlo);
+        for (room, data) in &baked.probes {
+            let middle = (Vec3::from(data.vec3("minExtents")) + Vec3::from(data.vec3("maxExtents"))) * 0.5;
+            let from = middle + Vec3::from(data.vec3("centerOffset"));
+            let name = names.get(*room).map_or("", String::as_str);
+            println!("{name}: probe {:#018X} drawn from {:.2} {:.2} {:.2}", data.u64("guid"), from.x, from.y, from.z);
         }
         if probe::has_probe(interior.mlo) {
             println!("{} has a probe already: it is left as it is", o.ytyp.display());
@@ -61,13 +73,13 @@ pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
         let mut ytyp = ytyps[0].clone();
         let mlos = rf_editor::interior::archetypes_mut(&mut ytyp).into_iter().flatten().flatten();
         for mlo in mlos.filter(|m| m.hash("name") == name) {
-            probe::add_to_room(mlo, baked.data.clone());
+            probe::add_to_rooms(mlo, baked.probes.clone());
         }
         // Never over the ytyp it was read from.
         let file = o.ytyp.file_name().unwrap_or_default();
         let to = if dir.join(file) == o.ytyp { o.ytyp.with_extension("probe.ytyp") } else { dir.join(file) };
         std::fs::write(&to, Meta::new(Some(ytyp)).save()?)?;
-        println!("{} -> {} (with the probe in its room)", o.ytyp.display(), to.display());
+        println!("{} -> {} (with a probe in each room)", o.ytyp.display(), to.display());
         return Ok(());
     }
 

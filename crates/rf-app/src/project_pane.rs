@@ -1368,8 +1368,8 @@ impl ProjectPane {
         };
         let removed = match done.probes {
             0 => removed,
-            1 => format!("{removed}; drew a reflection probe for its interior"),
-            n => format!("{removed}; drew reflection probes for {n} interiors"),
+            1 => format!("{removed}; drew a reflection probe for a room"),
+            n => format!("{removed}; drew reflection probes for {n} rooms"),
         };
         let removed = match done.rooms {
             0 => removed,

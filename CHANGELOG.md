@@ -23,6 +23,23 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
   its archetype they replace: a lamp the game's interiors keep on by day is
   on by day.
 
+### Changed
+- An export draws **a reflection probe for each room** of an interior that
+  has none, instead of one for the whole of it: one probe showed every room
+  what only one of them has around it (a church's nave reflected its crypt,
+  and its metals were black). Each room's is its box, drawn from where one
+  stands in it: over the floor its doors are at, as near the middle as there
+  is room. `rf probe-bake` does the same, and says where each was drawn from.
+  Exporting takes a few seconds more for each room, and the resource some 6 MB
+  (eleven rooms: 85 seconds, 71 MB of probes).
+
+### Fixed
+- The reflection probes an export draws have the colours of the models whose
+  textures are in a texture dictionary (ytd) of the project, as the map shows
+  them: they were flat grey there, as a church's altar in its nave's probe.
+  `rf probe-bake` finds them in the ytd files next to the ytyp and the ymap,
+  or among the files it is given.
+
 ## [2.10.3] - 2026-12-03
 
 ### Added
