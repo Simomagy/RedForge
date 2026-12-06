@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.10.4] - 2026-12-06
+
 ### Added
 - **The hours an object's lights are on** can be changed in Properties, under
   **Lights on**: a button an hour, **Always**, and **As its archetype** to go
@@ -873,7 +875,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.10.3...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.10.4...HEAD
+[2.10.4]: https://github.com/Simomagy/RedForge/compare/v2.10.3...v2.10.4
 [2.10.3]: https://github.com/Simomagy/RedForge/compare/v2.10.0...v2.10.3
 [2.10.0]: https://github.com/Simomagy/RedForge/compare/v2.9.3...v2.10.0
 [2.9.3]: https://github.com/Simomagy/RedForge/compare/v2.9.2...v2.9.3
