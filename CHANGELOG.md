@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-08
+
 ### Changed
 - **A new interface.** Every panel has moved, into one layout that the Map
   editor, the Pause map and Animation share:
@@ -934,7 +936,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.10.4...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.11.0...HEAD
+[2.11.0]: https://github.com/Simomagy/RedForge/compare/v2.10.4...v2.11.0
 [2.10.4]: https://github.com/Simomagy/RedForge/compare/v2.10.3...v2.10.4
 [2.10.3]: https://github.com/Simomagy/RedForge/compare/v2.10.0...v2.10.3
 [2.10.0]: https://github.com/Simomagy/RedForge/compare/v2.9.3...v2.10.0
