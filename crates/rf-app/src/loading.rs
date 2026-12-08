@@ -25,13 +25,13 @@ const STAGES: [(&str, &str, f32, f32); 5] = [
 const TIPS: [&str; 10] = [
     "Q toggles the move gizmo, E the rotate gizmo, and . switches between object and world axes.",
     "Hold Shift as you start dragging the gizmo to drag copies of the selection.",
-    "Home looks at the selection; a double click in the Hierarchy does too.",
-    "The menu at the start of the map's toolbar switches the selection mode: collisions, navmeshes, occluders…",
-    "Pick an object in Objects and click on the map to place it; Q and E turn it.",
-    "Ctrl+S saves the project's files; RedM resource in the Project pane exports them ready to stream.",
-    "A ymap picked in the Project pane shows its objects in the Hierarchy.",
-    "Drag the edges of the side panels to make the map bigger.",
-    "Edit in Blender, in the Edit menu, sends the selection to Blender; what Blender sends back shows on the map.",
+    "Home looks at the selection; a double click in the Outliner does too.",
+    "The tabs over the map (keys 1 to 0) switch what it edits: objects, lights, the navmesh, collisions…",
+    "Pick an object in Assets and click on the map to place it; Q and E turn it.",
+    "Ctrl+S saves the project's files; Ctrl+E exports them as a RedM resource (File › Export settings…).",
+    "A ymap picked in Project shows its objects in the Outliner.",
+    "Ctrl+K finds any command, layer, place or setting; Ctrl+, opens Preferences.",
+    "Edit in Blender (Ctrl+B) sends the selection to Blender; what Blender sends back shows on the map.",
     "Right click (or click) selects; with Ctrl it adds to the selection or takes away from it.",
 ];
 

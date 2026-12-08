@@ -7,6 +7,7 @@ mod amv_props;
 mod app;
 mod blender;
 mod browser;
+mod commands;
 mod export;
 mod exporting;
 mod game;
@@ -25,6 +26,7 @@ mod session;
 mod settings;
 mod theme;
 mod tour;
+mod ui;
 mod update;
 mod viewers;
 #[cfg(target_os = "linux")]

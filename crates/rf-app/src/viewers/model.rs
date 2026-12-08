@@ -12,6 +12,8 @@ use rf_render::{DebugView, GpuModel, OrbitCamera, RenderTargets, ViewSettings};
 
 use super::{Gpu, Job, status_ui};
 use crate::game::Game;
+use crate::theme::{self, icon};
+use crate::ui::{self, Prop};
 
 struct Loaded {
     file: ModelFile,
@@ -183,7 +185,9 @@ impl ModelViewer {
             return;
         }
 
-        egui::Panel::right(egui::Id::new(("model-side", &self.path))).default_size(260.0).show(ui, |ui| {
+        let frame = egui::Frame::new().inner_margin(egui::Margin { left: theme::GAP, ..Default::default() });
+        let panel = egui::Panel::right(egui::Id::new(("model-side", &self.path))).default_size(280.0).frame(frame);
+        panel.show_separator_line(false).show(ui, |ui| {
             r.side_ui(ui, gpu, hashes, &self.path);
         });
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| r.viewport_ui(ui, gpu));
@@ -204,78 +208,94 @@ impl Ready {
         self.dirty = true;
     }
 
+    /// The side: the drawables, how the model is shown, and what it's made of.
     fn side_ui(&mut self, ui: &mut egui::Ui, gpu: &Gpu, hashes: &HashIndex, path: &str) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.label(egui::RichText::new(path).small().weak());
-            ui.separator();
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        ui::header(ui, icon::CUBE, name, path, false);
+        ui.add_space(theme::SP_S);
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             if self.file.drawables.len() > 1 {
-                ui.label(format!("{} drawables", self.file.drawables.len()));
+                let n = self.file.drawables.len().to_string();
                 let mut pick = None;
-                egui::ScrollArea::vertical().id_salt("drawables").max_height(180.0).show(ui, |ui| {
-                    for (i, (name, _)) in self.file.drawables.iter().enumerate() {
-                        if ui.selectable_label(i == self.selected, name).clicked() {
-                            pick = Some(i);
+                ui::section(ui, "model-drawables", "Drawables", &n, true, false, |ui| {
+                    egui::ScrollArea::vertical().id_salt("drawables").max_height(180.0).show(ui, |ui| {
+                        for (i, (name, _)) in self.file.drawables.iter().enumerate() {
+                            if ui::list_row(ui, i == self.selected, icon::CUBE, name, "").clicked() {
+                                pick = Some(i);
+                            }
                         }
-                    }
+                    });
                 });
                 if let Some(i) = pick {
                     self.select(i, gpu, hashes);
                 }
-                ui.separator();
             }
             let Some(m) = &self.models[self.selected] else { return };
             let mut changed = false;
-            ui.horizontal(|ui| {
-                ui.label("LOD");
-                for (i, name) in ["High", "Med", "Low", "VLow"].iter().enumerate() {
-                    let enabled = !m.lods[i].is_empty();
-                    changed |= ui.add_enabled(enabled, egui::Button::selectable(self.view.lod == i, *name)).clicked()
-                        && {
-                            self.view.lod = i;
-                            true
-                        };
+            ui::section(ui, "model-view", "View", "", true, false, |ui| {
+                ui::prop(ui, Prop::new("Detail", "LOD").tip("The level of detail shown"), |ui| {
+                    let lods: Vec<(usize, &str, &str)> = ["High", "Med", "Low", "VLow"]
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, _)| !m.lods[*i].is_empty())
+                        .map(|(i, name)| (i, "", name))
+                        .collect();
+                    changed |= ui::segmented(ui, &mut self.view.lod, &lods);
+                });
+                ui::prop(ui, Prop::new("Shading", ""), |ui| {
+                    let w = ui.available_width();
+                    let shown = format!("{:?}", self.view.debug);
+                    let r = ui::pick(ui, ("model-shading", path), shown, w, false, |ui| {
+                        let views = [
+                            DebugView::Lit,
+                            DebugView::Albedo,
+                            DebugView::Normals,
+                            DebugView::Material,
+                            DebugView::VertexColour,
+                            DebugView::Occlusion,
+                        ];
+                        views.into_iter().any(|v| ui.selectable_value(&mut self.view.debug, v, format!("{v:?}")).changed())
+                    });
+                    changed |= r.changed();
+                });
+                ui::prop(ui, Prop::new("Exposure", "").tip("In EV"), |ui| {
+                    let mut ev = f64::from(self.view.exposure_ev);
+                    if theme::slider(ui, &mut ev, -4.0..=4.0, 0.1, ui.available_width() - 50.0).changed() {
+                        self.view.exposure_ev = ev as f32;
+                        changed = true;
+                    }
+                    ui.label(egui::RichText::new(format!("{ev:+.1}")).monospace().color(theme::SOFT));
+                });
+                if ui::small(ui, "Frame the model").clicked() {
+                    self.camera.frame(m.min.into(), m.max.into());
+                    changed = true;
                 }
             });
-            egui::ComboBox::from_label("View").selected_text(format!("{:?}", self.view.debug)).show_ui(ui, |ui| {
-                for v in [
-                    DebugView::Lit,
-                    DebugView::Albedo,
-                    DebugView::Normals,
-                    DebugView::Material,
-                    DebugView::VertexColour,
-                    DebugView::Occlusion,
-                ] {
-                    changed |= ui.selectable_value(&mut self.view.debug, v, format!("{v:?}")).changed();
-                }
-            });
-            changed |=
-                ui.add(egui::Slider::new(&mut self.view.exposure_ev, -4.0..=4.0).text("Exposure (EV)")).changed();
-            if ui.button("Frame model").clicked() {
-                self.camera.frame(m.min.into(), m.max.into());
-                changed = true;
-            }
             self.dirty |= changed;
-
-            ui.separator();
             let lod = &m.lods[self.view.lod.min(3)];
             let size = [m.max[0] - m.min[0], m.max[1] - m.min[1], m.max[2] - m.min[2]];
-            ui.label(format!("Size {:.2} × {:.2} × {:.2} m", size[0], size[1], size[2]));
-            ui.label(format!("{} draws in this LOD", lod.len()));
-            ui.collapsing("Materials", |ui| {
+            ui::section(ui, "model-info", "Model", "", true, false, |ui| {
+                let size = format!("{:.2} × {:.2} × {:.2} m", size[0], size[1], size[2]);
+                ui::prop(ui, Prop::new("Size", ""), |ui| ui::value(ui, &size, true));
+                ui::prop(ui, Prop::new("Draws", "").tip("In this level of detail"), |ui| {
+                    ui::value(ui, &lod.len().to_string(), true)
+                });
+            });
+            ui::section(ui, "model-materials", "Materials", &lod.len().to_string(), false, false, |ui| {
                 for (i, d) in lod.iter().enumerate() {
                     ui.collapsing(format!("{i}: {}", d.material.name), |ui| {
-                        ui.label(format!("{:?}", d.alpha));
+                        ui::caption(ui, &format!("{:?}", d.alpha));
                         for (slot, t) in &d.material.textures {
-                            ui.label(format!("{slot}: {}", t.name));
+                            ui.label(egui::RichText::new(format!("{slot}: {}", t.name)).color(theme::SOFT));
                         }
                     });
                 }
             });
             if !m.missing_textures.is_empty() {
-                let header = egui::CollapsingHeader::new(format!("{} missing textures", m.missing_textures.len()));
-                header.id_salt("missing-textures").show(ui, |ui| {
+                let n = m.missing_textures.len();
+                ui::section(ui, "model-missing", "Missing textures", &n.to_string(), false, false, |ui| {
                     for t in &m.missing_textures {
-                        ui.label(t);
+                        ui.label(egui::RichText::new(t).color(theme::WARN_TEXT));
                     }
                 });
             }

@@ -68,7 +68,7 @@ fn lod_group(lod_level: i64) -> &'static str {
 
 /// The interiors the selection can move into, nearest first: the ones placed
 /// in the project's ymaps, and the game's drawn around.
-fn move_into_interior_menu(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
+pub(crate) fn move_into_interior_menu(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
     let selection = editor.selection().to_vec();
     let places: Vec<glam::Vec3> = selection.iter().filter_map(|id| editor.placement(*id)).map(|p| p.position).collect();
     if places.is_empty() {
@@ -194,7 +194,7 @@ impl Hierarchy {
             let Some(room) = room else { return };
             if r.dnd_hover_payload::<RoomDrag>().is_some() {
                 let stroke = egui::Stroke::new(1.5, theme::ACCENT);
-                ui.painter().rect_stroke(r.rect, theme::RADIUS, stroke, egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(r.rect, theme::R_CONTROL, stroke, egui::StrokeKind::Inside);
             }
             if let Some(drag) = r.dnd_release_payload::<RoomDrag>() {
                 dropped = Some((drag.0.clone(), room));

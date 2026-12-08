@@ -25,42 +25,51 @@ const STEPS: [(Option<&str>, &str, &str); 8] = [
     (
         Some(GAME_FILES),
         "Game Files",
-        "The game's archives as folders, and under My folders the folders of your own you add with +: they \
-         stay there between runs. Double-click a model, texture or clip to open it; right-click a file to see \
-         it as XML or hex.",
+        "The bar on the far left shows and hides the panels. Drag a panel's tab to put it anywhere, or right-click \
+         it to open it in a window of its own, on another screen too. This one has the game's archives as \
+         folders, and under My folders your own, added with +. Double-click a model, texture or clip to open it; \
+         right-click a file to see it as XML or hex.",
     ),
     (
         Some(PROJECT),
         "Project",
-        "Your mod: the ymaps and ytyps you edit, the models and textures you add, grouped by type. Save all \
-         (Ctrl+S) writes them next to the .rfproj; RedM resource exports them ready to stream.",
+        "Your mod: the ymaps and ytyps you edit, the models and textures you add, grouped by type. Pin a ymap and \
+         new things go in it: the status bar says where. Save all (Ctrl+S) and Export (Ctrl+E) are at the top \
+         right.",
     ),
     (
         Some(HIERARCHY),
-        "Hierarchy",
+        "Outliner",
         "The objects of the selected object's ymap or interior, by LOD. Click one to select it, double-click to \
          look at it; the eye hides it on the map.",
     ),
     (
         Some(DOCUMENTS),
         "The map",
-        "The world map opens here (the button on the welcome page, or View > World map), with what you open from \
-         Game Files beside it. Drag to look around, WASD to move, right click to select. The toolbar has the \
-         tools (Q moves, E rotates), the selection modes (collisions, navmeshes…), the hour and the weather.",
+        "The world map opens here (Map editor, at the top), with what you open from Game Files beside it. Drag to \
+         look around, WASD to move, right click to select. The tabs over it are the layers (1 to 0: objects, \
+         lights, navmesh, collisions…); the rail on the map has the layer's tools (Q moves, E rotates), the bar \
+         under the tabs the tool's options. Go to, the hour and the weather are at the map's bottom left.",
     ),
     (
         Some(PROPERTIES),
-        "Properties",
-        "What's selected, to edit: its archetype, position, rotation and the rest of its fields. In the other \
-         selection modes, the helper's details.",
+        "Inspector",
+        "What's selected, to edit: its archetype, position, rotation and the rest of its fields, the advanced \
+         ones folded away. Its filter finds a field by either name. In the other layers, the helper's details.",
     ),
     (
         Some(OBJECTS),
-        "Objects",
+        "Assets",
         "Every archetype of the game and of your project, with 3D thumbnails. Click one, then click on the map \
          to place it; Q and E turn it, a right click stops.",
     ),
-    (None, "That's it", "Hover over the buttons for tips. Happy mapping!"),
+    (
+        None,
+        "That's it",
+        "The Pause map and Animation, at the top, work the same way: tools on a rail, options on a bar, the \
+         Inspector on the right. Ctrl+K finds any command, place or setting, Ctrl+, opens Preferences, F1 lists \
+         the keys, and the bell in the status bar keeps the messages. Happy mapping!",
+    ),
 ];
 
 #[derive(Default)]

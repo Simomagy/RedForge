@@ -2,6 +2,7 @@
 //! ymap's entities, with a free camera.
 
 mod batches;
+pub mod chrome;
 mod globals;
 pub mod ground;
 pub mod helpers;
@@ -250,6 +251,26 @@ impl MapView {
         editor.world.set_hide_scripted(!s.scripted);
     }
 
+    /// The camera's speed (m/s), for Preferences › Viewport.
+    pub fn speed_mut(&mut self) -> &mut f32 {
+        &mut self.speed
+    }
+
+    /// Whether the statistics show, for Preferences › Viewport.
+    pub fn stats_mut(&mut self) -> &mut bool {
+        &mut self.show_stats
+    }
+
+    pub fn scripted(&self) -> bool {
+        self.scripted
+    }
+
+    /// Shows or hides the ymaps found to be scripted.
+    pub fn set_scripted(&mut self, on: bool, editor: &mut Editor) {
+        self.scripted = on;
+        editor.world.set_hide_scripted(!on);
+    }
+
     /// Looks at a point from close by, from the south and above.
     pub fn look_at(&mut self, point: Vec3) {
         self.set_camera(point + Vec3::new(0.0, -14.0, 7.0), 0.0, -0.46);
@@ -472,222 +493,6 @@ impl MapView {
     }
 
     /// The map's toolbar, in groups of icons (their names on hover).
-    fn toolbar(&mut self, ui: &mut egui::Ui, editor: Option<&mut Editor>, tools: &mut Tools) {
-        use crate::theme::{self, icon, icon_text};
-        let frame = egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 6 });
-        let bar = egui::Panel::top(egui::Id::new(("map-bar", &self.path))).frame(frame).show_separator_line(false);
-        let mut world_editor = editor;
-        bar.show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if let Some(editor) = world_editor.as_deref_mut() {
-                    theme::bar_group(ui, "mode", false, |ui| {
-                        egui::ComboBox::from_id_salt(("mode", &self.path))
-                            .selected_text(icon_text(icon::CROSSHAIR, tools.mode.name()))
-                            .show_ui(ui, |ui| {
-                                for m in helpers::Mode::ALL {
-                                    if ui.selectable_label(tools.mode == m, m.name()).on_hover_text(m.tip()).clicked() {
-                                        tools.set_mode(m);
-                                    }
-                                }
-                            })
-                            .response
-                            .on_hover_text("Selection mode: what the map shows and selects");
-                    });
-                    theme::bar_group(ui, "tools", false, |ui| {
-                        for (tool, glyph, tip) in [
-                            (Tool::Select, icon::CURSOR, "Select (V): right click or click"),
-                            (Tool::Move, icon::ARROWS_OUT_CARDINAL, "Move the selection (Q)"),
-                            (Tool::Rotate, icon::ARROW_CLOCKWISE, "Rotate the selection (E)"),
-                            (Tool::Scale, icon::ARROWS_OUT, "Scale the selection (T)"),
-                            (Tool::Place, icon::STAMP, "Place the object chosen in Objects (P)"),
-                            (
-                                Tool::Brush,
-                                icon::PAINT_BRUSH,
-                                "Brush (B): drag to paint grass, or trees and plants, or to erase them (Shift does the other); what and how in Properties",
-                            ),
-                        ] {
-                            if theme::tool(ui, tools.tool == tool, glyph, tip).clicked() {
-                                tools.tool = tool;
-                            }
-                        }
-                    });
-                    theme::bar_group(ui, "place-in", matches!(tools.tool, Tool::Place | Tool::Brush), |ui| {
-                        crate::objects::place_in_ui(ui, editor, "map");
-                    });
-                    theme::bar_group(ui, "gizmo", false, |ui| {
-                        let (glyph, tip) = if tools.local {
-                            (icon::CUBE_FOCUS, "Gizmo along the object's axes (.)")
-                        } else {
-                            (icon::GLOBE_HEMISPHERE_WEST, "Gizmo along the world's axes (.)")
-                        };
-                        if theme::tool(ui, false, glyph, tip).clicked() {
-                            tools.local = !tools.local;
-                        }
-                        let snap = |v: f32, unit: &str| if v == 0.0 { "off".to_owned() } else { format!("{v} {unit}") };
-                        egui::ComboBox::from_id_salt("snap-move")
-                            .width(64.0)
-                            .selected_text(icon_text(icon::MAGNET, &snap(tools.snap_move, "m")))
-                            .show_ui(ui, |ui| {
-                                for v in tools::MOVE_SNAPS {
-                                    ui.selectable_value(&mut tools.snap_move, v, snap(v, "m"));
-                                }
-                            })
-                            .response
-                            .on_hover_text("Snap moves to");
-                        egui::ComboBox::from_id_salt("snap-angle")
-                            .width(64.0)
-                            .selected_text(icon_text(icon::ANGLE, &snap(tools.snap_angle, "°")))
-                            .show_ui(ui, |ui| {
-                                for v in tools::ANGLE_SNAPS {
-                                    ui.selectable_value(&mut tools.snap_angle, v, snap(v, "°"));
-                                }
-                            })
-                            .response
-                            .on_hover_text("Snap turns to");
-                    });
-                    theme::bar_group(ui, "undo", false, |ui| {
-                        let undo = editor.undo_labels().next().map(|l| format!("Undo {l} (Ctrl+Z)"));
-                        let undone = ui
-                            .add_enabled_ui(undo.is_some(), |ui| {
-                                theme::tool(
-                                    ui,
-                                    false,
-                                    icon::ARROW_U_UP_LEFT,
-                                    undo.as_deref().unwrap_or("Nothing to undo"),
-                                )
-                            })
-                            .inner;
-                        if undone.clicked() {
-                            tools.undo(editor);
-                        }
-                        let redo = editor.redo_labels().next().map(|l| format!("Redo {l} (Ctrl+Y)"));
-                        let redone = ui
-                            .add_enabled_ui(redo.is_some(), |ui| {
-                                theme::tool(
-                                    ui,
-                                    false,
-                                    icon::ARROW_U_UP_RIGHT,
-                                    redo.as_deref().unwrap_or("Nothing to redo"),
-                                )
-                            })
-                            .inner;
-                        if redone.clicked() {
-                            tools.redo(editor);
-                        }
-                    });
-                    theme::bar_group(ui, "blender", false, |ui| {
-                        // Edit in Blender, with a dot that's lit while a Blender listens.
-                        let any = !editor.selection().is_empty();
-                        let tip = match (tools.blender_connected, any) {
-                            (true, true) => "Edit the selection in Blender (Ctrl+B)",
-                            (true, false) => "Edit in Blender (Ctrl+B): select objects first",
-                            (false, _) => "Edit in Blender (Ctrl+B): open Blender with the RedForge for Blender add-on",
-                        };
-                        let button = ui
-                            .add_enabled(any, egui::Button::new(icon_text(icon::ARROW_SQUARE_OUT, "Blender")))
-                            .on_hover_text(tip)
-                            .on_disabled_hover_text(tip);
-                        let dot = if tools.blender_connected {
-                            egui::Color32::from_rgb(110, 200, 120)
-                        } else {
-                            ui.visuals().weak_text_color()
-                        };
-                        ui.painter().circle_filled(button.rect.right_top() + egui::vec2(-4.0, 4.0), 3.0, dot);
-                        if button.clicked() {
-                            tools.blender = true;
-                        }
-                    });
-                    theme::bar_group(ui, "go-to", false, |ui| {
-                        let places = editor.world.places();
-                        ui.menu_button(icon_text(icon::MAP_PIN, "Go to"), |ui| {
-                            ui.set_min_width(220.0);
-                            // Coordinates, as RedM's scripts write them or as numbers.
-                            let field = ui.add(
-                                egui::TextEdit::singleline(&mut self.go_to)
-                                    .hint_text("x, y, z")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            field.on_hover_text("Coordinates to look at: \"-296, 691, 178\" or vector3(...)");
-                            if ui.input(|i| i.key_pressed(Key::Enter)) && !self.go_to.trim().is_empty() {
-                                match parse_point(&self.go_to) {
-                                    Some(p) => {
-                                        self.look_at(p);
-                                        ui.close();
-                                    }
-                                    None => tools.fail("Three numbers are needed: x, y, z"),
-                                }
-                            }
-                            let p = self.camera.position;
-                            if ui.button(icon_text(icon::COPY, "Copy the camera's position")).clicked() {
-                                ui.ctx().copy_text(format!("vector3({:.2}, {:.2}, {:.2})", p.x, p.y, p.z));
-                                tools.say("Copied the camera's position");
-                                ui.close();
-                            }
-                            ui.separator();
-                            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                                for (name, p) in &places {
-                                    if ui.button(name).clicked() {
-                                        self.view_place(Vec3::from(*p));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        })
-                        .response
-                        .on_hover_text("A town, or coordinates");
-                        // The hour and the weather, in a menu of their own.
-                        let weather = self.timecycle.as_ref().map_or("sunny", |t| t.weather.as_str()).to_owned();
-                        let mut chosen = weather.clone();
-                        let (h, m) = (self.hour as u32 % 24, (self.hour.fract() * 60.0) as u32);
-                        let glyph = if (6..20).contains(&h) { icon::SUN } else { icon::MOON };
-                        ui.menu_button(icon_text(glyph, &format!("{h:02}:{m:02}")), |ui| {
-                            ui.set_min_width(220.0);
-                            ui.label(icon_text(icon::CLOCK, "Hour"));
-                            ui.add(egui::Slider::new(&mut self.hour, 0.0..=24.0).fixed_decimals(1));
-                            // A submenu, not a combo box: a combo's list would
-                            // close the menu it's in.
-                            ui.menu_button(icon_text(icon::CLOUD_SUN, &format!("Weather: {weather}")), |ui| {
-                                for w in rf_game::timecycle::WEATHERS {
-                                    if ui.selectable_label(w == weather, w).clicked() {
-                                        chosen = w.to_owned();
-                                    }
-                                }
-                            });
-                        })
-                        .response
-                        .on_hover_text(format!("The hour and the weather ({weather})"));
-                        if chosen != weather || self.timecycle.is_none() {
-                            self.timecycle = Some(rf_game::timecycle::TimeCycle::load(&self.game.fs, &chosen));
-                        }
-                    });
-                }
-                // What's set once in a while: the speed, the exposure, the scripted maps.
-                theme::bar_group(ui, "view", false, |ui| {
-                    let gear = egui::RichText::new(icon::GEAR_SIX).size(theme::SIZE + 1.0);
-                    ui.menu_button(gear, |ui| {
-                        ui.set_min_width(240.0);
-                        ui.label(theme::icon_text(icon::GAUGE, "Speed (m/s)"));
-                        ui.add(egui::Slider::new(&mut self.speed, 1.0..=5000.0).logarithmic(true).fixed_decimals(0));
-                        ui.label(theme::icon_text(icon::APERTURE, "Exposure (EV)"));
-                        ui.add(egui::Slider::new(&mut self.exposure, -4.0..=4.0).fixed_decimals(1));
-                        ui.separator();
-                        ui.checkbox(&mut self.show_stats, "Statistics")
-                            .on_hover_text("What's drawn and loaded, and the frame time, over the map");
-                        if let Some(world) = world_editor {
-                            ui.separator();
-                            let tip = "Ymaps the game's scripts switch on and off: lockdowns, camps, mission states";
-                            if ui.checkbox(&mut self.scripted, "Scripted maps").on_hover_text(tip).changed() {
-                                world.world.set_hide_scripted(!self.scripted);
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text("View settings: speed, exposure, statistics, scripted maps");
-                });
-            });
-        });
-    }
-
     /// Draws the map; `editor` is the app's, for the world (`tools` too).
     pub fn ui(&mut self, ui: &mut egui::Ui, gpu: &Gpu, mut editor: Option<&mut Editor>, tools: &mut Tools) {
         let now = Instant::now();
@@ -703,7 +508,9 @@ impl MapView {
             editor = None;
         }
 
-        self.toolbar(ui, editor.as_deref_mut(), tools);
+        if let Some(ed) = editor.as_deref_mut() {
+            self.chrome_top(ui, ed, tools);
+        }
 
         let size = ui.available_size().max(Vec2::splat(16.0));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -1069,15 +876,16 @@ impl MapView {
             self.last_evict = Instant::now();
         }
 
-        // Where the camera is; with Statistics (the gear menu), what's drawn.
+        // With Statistics (View), what's drawn; the speed a moment after the
+        // wheel changed it. (The camera's position is in the status bar.)
         let (ready, loading, textures) = self.models.stats();
         let p = self.camera.position;
-        let mut text = format!("{:.0} {:.0} {:.0}", p.x, p.y, p.z);
+        let mut text = None;
         if self.speed_changed.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-            text.push_str(&format!("   {:.0} m/s", self.speed));
+            text = Some(format!("{:.0} m/s", self.speed));
         }
         if self.show_stats {
-            text = format!(
+            let mut t = format!(
                 "{:.0} {:.0} {:.0}   {:.1} ms\n{} entities, {} drawn in {} draw calls, {} lights\n{} instanced props and grass drawn, of {} batches\nmodels {ready} (+{loading} loading), textures {textures}",
                 p.x,
                 p.y,
@@ -1090,29 +898,21 @@ impl MapView {
                 self.batch_instances_drawn.0,
                 self.batch_instances_drawn.1
             );
-        }
-        if let Some(ed) = editor.as_deref()
-            && self.show_stats
-        {
-            let s = ed.world.stats();
-            text.push_str(&format!(
-                "\nmap nodes {} loaded (+{} loading) of {}",
-                s.nodes_loaded, s.nodes_loading, s.nodes
-            ));
-            if tools.mode != helpers::Mode::Entity {
-                text.push_str(&format!("\n{}: {} helpers", tools.mode.name(), self.helpers.parts.len()));
+            if let Some(ed) = editor.as_deref() {
+                let s = ed.world.stats();
+                t.push_str(&format!("\nmap nodes {} loaded (+{} loading) of {}", s.nodes_loaded, s.nodes_loading, s.nodes));
+                if tools.mode != helpers::Mode::Entity {
+                    t.push_str(&format!("\n{}: {} helpers", chrome::layer_name(tools.mode), self.helpers.parts.len()));
+                }
+                if let Some(id) = tools.hover {
+                    let map = ed.world.map_file_name(id.node).unwrap_or_default();
+                    t.push_str(&format!("\nhovered in {map}"));
+                }
             }
-            if let Some(id) = tools.hover {
-                let map = ed.world.map_file_name(id.node).unwrap_or_default();
-                text.push_str(&format!("\nhovered in {map}"));
-            }
+            text = Some(t);
         }
-        let painter = ui.painter();
-        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.0), egui::Color32::from_gray(235));
-        let at = rect.left_top() + Vec2::new(8.0, 8.0);
-        let backing = egui::Rect::from_min_size(at, galley.size()).expand(4.0);
-        painter.rect_filled(backing, 3.0, egui::Color32::from_black_alpha(150));
-        painter.galley(at, galley, egui::Color32::WHITE);
+        self.stats_ui(ui, rect, text);
+        self.overlays(ui, rect, editor.as_deref_mut(), tools);
 
         // Frames while something moves or loads; an idle map draws a few
         // times a second only, and the GPU rests.
@@ -1346,7 +1146,7 @@ impl MapView {
                         tools.fail(e);
                     }
                 } else {
-                    tools.say("Choose what to place in Objects");
+                    tools.say("Choose what to place in Assets");
                 }
             } else if tools.tool == Tool::Place {
                 tools.tool = Tool::Select; // a right click leaves placing, as in the C#
@@ -1523,10 +1323,10 @@ fn place_note(painter: &egui::Painter, editor: &mut Editor, mouse: egui::Pos2, a
     let inside_name = inside.and_then(|i| editor.placed_interiors().into_iter().find(|(id, _)| *id == i));
     let inside_name = inside_name.map(|(_, n)| short(&n)).unwrap_or_default();
     let (line, note) = match editor.place_destination() {
-        None => (format!("{}  Nowhere yet", icon::WARNING), Some("Choose where it goes in Place in".to_owned())),
+        None => (format!("{}  Nowhere yet", icon::WARNING), Some("Choose where it goes: Into, in the status bar".to_owned())),
         Some((name, false)) => (
             format!("{}  {name}.ymap", icon::MAP_TRIFOLD),
-            inside.map(|_| format!("This is inside {inside_name}: choose it in Place in")),
+            inside.map(|_| format!("This is inside {inside_name}: choose it in Into, in the status bar")),
         ),
         Some((name, true)) => {
             let note = match inside {
@@ -1556,7 +1356,7 @@ fn place_note(painter: &egui::Painter, editor: &mut Editor, mouse: egui::Pos2, a
 }
 
 /// Three numbers in a text: `-296, 691, 178`, `-296 691 178` or `vector3(...)`.
-fn parse_point(text: &str) -> Option<Vec3> {
+pub(crate) fn parse_point(text: &str) -> Option<Vec3> {
     let text = text.rsplit_once('(').map_or(text, |(_, inside)| inside);
     let numbers: Vec<f32> =
         text.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|n| n.parse().ok()).collect();

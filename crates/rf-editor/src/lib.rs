@@ -1136,6 +1136,26 @@ impl Editor {
         lod::entities(&self.map(id.node)?.root).get(id.entity as usize)?.as_ref()
     }
 
+    /// A ymap entity as the game has it (found by its id, as the entities
+    /// may have moved in the list): for the Inspector's "changed" marks.
+    /// `None` for new ymaps, new entities, interiors' and batches'.
+    pub fn original_entity_def(&self, id: EntityId) -> Option<&DataBag> {
+        if id.batch_instance().is_some() || id.interior_entity != u32::MAX {
+            return None;
+        }
+        let doc = self.map(id.node)?;
+        let original = doc.original.as_ref()?;
+        let now = lod::entities(&doc.root).get(id.entity as usize)?.as_ref()?;
+        let key = joaat("id");
+        let guid = now.u64(key);
+        let list = lod::entities(original);
+        // Where it was, if it's still the same one; else by its id.
+        match list.get(id.entity as usize).and_then(Option::as_ref) {
+            Some(d) if d.u64(key) == guid => Some(d),
+            _ => list.iter().flatten().find(|d| d.u64(key) == guid && guid != 0),
+        }
+    }
+
     /// Where an entity is in the world.
     pub fn placement(&self, id: EntityId) -> Option<Placement> {
         if let Some(r) = id.batch_instance() {

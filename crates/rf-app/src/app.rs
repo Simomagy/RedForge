@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use eframe::egui;
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_dock::{DockArea, DockState, TabViewer};
 use rf_editor::Editor;
 use rf_render::{GpuContext, Renderer, TexturePreview};
 
@@ -21,6 +21,7 @@ use crate::properties::Properties;
 use crate::settings::{GAME_FOLDER, Settings};
 use crate::theme::{self, icon};
 use crate::tour::{self, Tour, TourEvent};
+use crate::ui;
 use crate::viewers::Gpu;
 use crate::viewers::anim::AnimViewer;
 use crate::viewers::anim_editor::AnimEditor;
@@ -28,6 +29,12 @@ use crate::viewers::hex::HexViewer;
 use crate::viewers::model::ModelViewer;
 use crate::viewers::text::TextViewer;
 use crate::viewers::texture::TextureViewer;
+
+mod commands;
+mod preferences;
+mod shell;
+
+pub use shell::Panel;
 
 enum GameState {
     /// Asking for the game folder.
@@ -71,27 +78,10 @@ pub enum Tab {
     Text(Box<TextViewer>),
     Hex(Box<HexViewer>),
     Map(Box<MapView>),
-    /// The selection's properties.
-    Properties,
-    /// The project's files, saving, the RedM export.
-    Project,
-    /// The objects of the selection's ymap or interior.
-    Hierarchy,
-    /// The game's archives.
-    GameFiles,
-    /// The game's archetypes, to choose the one to place.
-    Objects,
     /// The pause map and minimap, and what's drawn on them.
     PauseMap,
-    /// The pause map's layers.
-    MapLayers,
-}
-
-impl Tab {
-    /// The panes beside the map, which share a leaf of the dock.
-    fn is_side(&self) -> bool {
-        matches!(self, Tab::Properties | Tab::Objects)
-    }
+    /// A panel: Project, Assets, Game Files, the Outliner, the Inspector.
+    Panel(Panel),
 }
 
 /// For testing without anyone at the screen: opens a file, takes a screenshot
@@ -141,9 +131,10 @@ struct AutoShot {
 }
 
 /// A frame's events each for `;`-separated steps at fractions of the
-/// window: `move:x,y`, `click:x,y`, `sclick:x,y` (with Shift),
-/// `drag:x,y>x,y`, `hold:x,y>x,y` (a drag not let go), `key:<name>` and
-/// `ckey:<name>` (with Ctrl), with a pause after each (no double clicks).
+/// window: `move:x,y`, `click:x,y`, `sclick:x,y` (with Shift), `cclick:x,y`
+/// (with Ctrl), `drag:x,y>x,y`, `hold:x,y>x,y` (a drag not let go),
+/// `key:<name>` and `ckey:<name>` (with Ctrl), with a pause after each (no
+/// double clicks).
 fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<egui::Event>> {
     use egui::{Event, Modifiers, PointerButton};
     let at = |s: &str| -> Option<egui::Pos2> {
@@ -157,8 +148,13 @@ fn test_gestures(spec: &str, r: egui::Rect) -> std::collections::VecDeque<Vec<eg
         let (kind, arg) = step.split_once(':').unwrap_or((step, ""));
         match kind {
             "move" if at(arg).is_some() => frames.push_back(vec![Event::PointerMoved(at(arg).unwrap())]),
-            "click" | "sclick" if at(arg).is_some() => {
-                let (p, m) = (at(arg).unwrap(), if kind == "sclick" { Modifiers::SHIFT } else { Modifiers::NONE });
+            "click" | "sclick" | "cclick" if at(arg).is_some() => {
+                let m = match kind {
+                    "sclick" => Modifiers::SHIFT,
+                    "cclick" => Modifiers::CTRL | Modifiers::COMMAND,
+                    _ => Modifiers::NONE,
+                };
+                let p = at(arg).unwrap();
                 frames.push_back(vec![Event::ModifiersChanged(m), Event::PointerMoved(p)]);
                 frames.push_back(vec![button(p, true, m)]);
                 frames.push_back(vec![button(p, false, m)]);
@@ -220,6 +216,19 @@ enum Mode {
     Animation,
 }
 
+/// [`RedForgeApp::anim_front`], to change: from the tabs alone, so that the
+/// rest of the app stays free.
+pub(super) fn anim_front_mut<'a>(
+    dock: &'a mut egui_dock::DockState<Tab>,
+    focus: Option<&str>,
+) -> Option<&'a mut AnimEditor> {
+    let want = focus.filter(|f| dock.iter_all_tabs().any(|(_, t)| matches!(t, Tab::AnimEdit(v) if v.path == *f)));
+    dock.iter_all_tabs_mut().find_map(|(_, t)| match t {
+        Tab::AnimEdit(v) if want.is_none_or(|f| v.path == f) => Some(&mut **v),
+        _ => None,
+    })
+}
+
 /// A tab's kind and file, to find it open already.
 fn tab_key(t: &Tab) -> Option<(&'static str, &str)> {
     Some(match t {
@@ -279,8 +288,12 @@ pub struct RedForgeApp {
     /// The editor worked in last: the world map, the pause map or an
     /// animation (the menu bar's switch shows it).
     mode: Mode,
+    /// The animation last in front (its path): the Animation workspace's
+    /// Outliner and Inspector are its.
+    anim_focus: Option<String>,
     /// Help's windows.
     shortcuts_open: bool,
+    preferences: preferences::Preferences,
     about_open: bool,
     /// The window's title as last set.
     title: String,
@@ -290,6 +303,20 @@ pub struct RedForgeApp {
     frames: u32,
     /// New versions: the check, the update window, What's new.
     update: crate::update::Updater,
+    /// Every widget in a window (`REDFORGE_GALLERY=1`).
+    gallery: Option<crate::ui::gallery::Gallery>,
+    /// The panels in windows of their own.
+    windows: Vec<shell::PanelWindow>,
+    /// The panels' places in the dock this frame, filled once the dock is
+    /// drawn: (panel, rect, layer, clip).
+    slots: Vec<(Panel, egui::Rect, egui::LayerId, egui::Rect)>,
+    /// The tour's step whose panel was shown.
+    tour_shown: Option<&'static str>,
+    /// The panels' windows go with the main one: its app id and icon.
+    app_id: String,
+    window_icon: Arc<egui::IconData>,
+    /// The command search (Ctrl+K), while it's open.
+    palette: Option<commands::Palette>,
 }
 
 /// The setting that's set once the tour was seen (or skipped).
@@ -359,7 +386,7 @@ impl RedForgeApp {
             settings,
             gpu,
             game: GameState::ask(folder.clone().unwrap_or_default(), None, None),
-            dock: default_dock(),
+            dock: shell::with_panels(default_dock()),
             browser,
             editor: None,
             tools: Tools::default(),
@@ -393,21 +420,46 @@ impl RedForgeApp {
             wayland_drops: crate::wayland_drop::start(cc),
             quitting: false,
             mode: Mode::World,
+            anim_focus: None,
             shortcuts_open: false,
+            preferences: Default::default(),
             about_open: false,
             title: "RedForge".into(),
             reopen_world: false,
             frames: 0,
             update,
+            gallery: std::env::var_os("REDFORGE_GALLERY").map(|_| Default::default()),
+            windows: Vec::new(),
+            slots: Vec::new(),
+            tour_shown: None,
+            app_id: match std::env::var("REDFORGE_SCREENSHOT") {
+                Ok(_) => "redforge-test".into(),
+                Err(_) => std::env::var("FLATPAK_ID").unwrap_or_else(|_| "redforge".into()),
+            },
+            window_icon: Arc::new(crate::icon()),
+            palette: None,
         };
-        // The layout, the world map and the tools as they were last time.
+        let names = app.settings.get(crate::ui::FieldNames::SETTING).map(crate::ui::FieldNames::parse);
+        crate::ui::set_field_names(&cc.egui_ctx, names.unwrap_or_default());
+        // The documents, the panels, the world map and the tools as they
+        // were last time.
         if app.keeps_session() {
-            let saved = cc.storage.and_then(|s| eframe::get_value(s, crate::session::DOCK));
-            if let Some((dock, world)) = saved.as_ref().and_then(crate::session::restore_dock) {
+            let layout = cc.storage.and_then(|s| eframe::get_value(s, crate::session::LAYOUT));
+            let documents = cc.storage.and_then(|s| eframe::get_value(s, crate::session::DOCUMENTS));
+            if let Some((dock, world)) = layout.as_ref().and_then(crate::session::restore_layout) {
                 app.dock = dock;
                 app.reopen_world = world;
+            } else if let Some((dock, world)) = documents.as_ref().and_then(crate::session::restore_documents) {
+                // The documents alone (the panels were around the dock for a while).
+                app.dock = shell::with_panels(dock);
+                app.reopen_world = world;
+            } else {
+                // The layout of 2.10 and before: whether the world map was open.
+                let old = cc.storage.and_then(|s| eframe::get_value(s, crate::session::OLD_DOCK));
+                app.reopen_world = old.as_ref().is_some_and(crate::session::old_world);
             }
             crate::session::restore_tools(&mut app.tools, &app.settings);
+            app.restore_windows();
         }
         // `REDFORGE_OPEN=folder`: the game folder's dialog, for its screenshot.
         if let Some(f) = folder.filter(|_| app.auto.as_ref().is_none_or(|a| a.open != "folder")) {
@@ -542,25 +594,7 @@ impl RedForgeApp {
             return false;
         }
         self.show_tab(Tab::Map(Box::new(view)));
-        self.show_side_tab(Tab::Properties, false);
-        self.show_side_tab(Tab::Objects, false);
         true
-    }
-
-    /// A pane of the left column (View's): to the front, or back beside the
-    /// others.
-    fn show_pane(&mut self, tab: Tab) {
-        let kind = std::mem::discriminant(&tab);
-        if self.focus_tab(|t| std::mem::discriminant(t) == kind) {
-            return;
-        }
-        let left = |t: &Tab| matches!(t, Tab::Project | Tab::GameFiles | Tab::Hierarchy);
-        match self.dock.find_tab_from(left).and_then(|p| self.dock.leaf_mut(p.node_path()).ok()) {
-            Some(leaf) => leaf.append_tab(tab),
-            None => {
-                self.dock.main_surface_mut().split_left(NodeIndex::root(), 0.22, vec![tab]);
-            }
-        }
     }
 
     /// The editor in front: the focused document's (or the last one's).
@@ -568,7 +602,10 @@ impl RedForgeApp {
         let mode = match self.dock.find_active_focused() {
             Some((_, Tab::Map(v))) if v.is_world() => Some(Mode::World),
             Some((_, Tab::PauseMap)) => Some(Mode::PauseMap),
-            Some((_, Tab::AnimEdit(_))) => Some(Mode::Animation),
+            Some((_, Tab::AnimEdit(v))) => {
+                self.anim_focus = Some(v.path.clone());
+                Some(Mode::Animation)
+            }
             _ => None,
         };
         if let Some(m) = mode {
@@ -577,77 +614,42 @@ impl RedForgeApp {
         self.mode
     }
 
-    /// The menu bar's switch between the editors, in its middle: the map
-    /// editor (the world map), the pause map editor and the animation editor.
-    fn mode_switch(&mut self, ctx: &egui::Context) {
-        use crate::theme::{self, icon};
-        let mode = self.current_mode();
-        let mut chosen = None;
-        egui::Area::new(egui::Id::new("mode-switch")).anchor(egui::Align2::CENTER_TOP, [0.0, 2.0]).show(ctx, |ui| {
-            theme::group(ui, |ui| {
-                for (m, glyph, label, tip) in [
-                    (Mode::World, icon::MAP_TRIFOLD, "Map editor", "The world map: entities, interiors, navmeshes"),
-                    (Mode::PauseMap, icon::MAP_PIN_AREA, "Pause map", "The pause map and minimap, to draw on"),
-                    (Mode::Animation, icon::PERSON_ARMS_SPREAD, "Animation", "Pose a ped's bones at frames, and export the ycd"),
-                ] {
-                    if theme::segment(ui, mode == m, glyph, label, tip).clicked() {
-                        chosen = Some(m);
-                    }
-                }
-            });
-        });
-        match chosen {
-            Some(Mode::World) => {
-                if let GameState::Ready(g) = &self.game {
-                    let g = g.clone();
-                    self.open_world(&g, None);
-                }
-                self.pause.active = false;
-                self.mode = Mode::World;
-            }
-            Some(Mode::PauseMap) => {
-                self.show_pause_map();
-                self.mode = Mode::PauseMap;
-            }
-            Some(Mode::Animation) => {
-                if !self.focus_tab(|t| matches!(t, Tab::AnimEdit(_))) {
-                    self.new_animation(ctx);
-                }
-                self.mode = Mode::Animation;
-            }
-            None => {}
-        }
+    /// The animation in front: the Animation workspace's (the last focused,
+    /// or the first open).
+    pub(super) fn anim_front(&self) -> Option<&AnimEditor> {
+        let focus = self.anim_focus.as_deref();
+        let want =
+            focus.filter(|f| self.dock.iter_all_tabs().any(|(_, t)| matches!(t, Tab::AnimEdit(v) if v.path == *f)));
+        self.dock.iter_all_tabs().find_map(|(_, t)| match t {
+            Tab::AnimEdit(v) if want.is_none_or(|f| v.path == f) => Some(&**v),
+            _ => None,
+        })
     }
 
-    /// View > Pause map: its tab (with the documents), and its layers pane.
+    /// View > Pause map: its tab (with the documents); its layers are in the
+    /// Outliner.
     fn show_pause_map(&mut self) {
         self.mode = Mode::PauseMap;
         if !self.focus_tab(|t| matches!(t, Tab::PauseMap)) {
             self.show_tab(Tab::PauseMap);
         }
-        if self.dock.find_tab_from(|t| matches!(t, Tab::MapLayers)).is_none() {
-            self.show_pane(Tab::MapLayers);
-        }
         self.pause.active = true;
     }
 
-    /// View > Reset layout: the panes where they start, with the documents.
+    /// View > Reset layout: the documents in one row of tabs, the panels
+    /// where and as wide as they start, none in a window.
     fn reset_layout(&mut self) {
         let mut documents = Vec::new();
         self.dock.retain_tabs(|t| {
-            if tab_key(t).is_some() {
+            if !matches!(t, Tab::Welcome | Tab::Panel(_)) {
                 documents.push(std::mem::replace(t, Tab::Welcome));
             }
             false
         });
-        self.dock = default_dock();
-        let world = documents.iter().any(|t| matches!(t, Tab::Map(v) if v.is_world()));
+        self.reset_panels();
+        self.dock = shell::with_panels(default_dock());
         for d in documents {
             self.show_tab(d);
-        }
-        if world {
-            self.show_side_tab(Tab::Properties, false);
-            self.show_side_tab(Tab::Objects, false);
         }
     }
 
@@ -694,50 +696,38 @@ impl RedForgeApp {
         if matches!(tab, Tab::AnimEdit(_)) {
             self.mode = Mode::Animation;
         }
-        let document = |t: &Tab| {
-            matches!(
-                t,
-                Tab::Welcome
-                    | Tab::Map(_)
-                    | Tab::Model(_)
-                    | Tab::Anim(_)
-                    | Tab::AnimEdit(_)
-                    | Tab::Texture(_)
-                    | Tab::Text(_)
-                    | Tab::Hex(_)
-            )
-        };
-        if let Some(path) = self.dock.find_tab_from(document) {
-            self.dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
+        let welcome = matches!(tab, Tab::Welcome);
+        // With the other documents, not in a panel's place.
+        match self.dock.find_tab_from(|t| !matches!(t, Tab::Panel(_))) {
+            Some(path) => {
+                self.dock.set_focused_node_and_surface(path.node_path());
+                self.dock.push_to_focused_leaf(tab);
+            }
+            None => self.documents_place(tab),
         }
-        self.dock.push_to_focused_leaf(tab);
-        if let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Welcome)) {
+        if !welcome && let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Welcome)) {
             self.dock.remove_tab(path);
         }
     }
 
-    /// Opens a side pane (Properties, Objects) if it isn't open: beside the
-    /// other one, or on the right of everything. `activate` brings it to the
-    /// front.
-    fn show_side_tab(&mut self, tab: Tab, activate: bool) {
-        let kind = std::mem::discriminant(&tab);
-        if let Some(path) = self.dock.find_tab_from(|t| std::mem::discriminant(t) == kind) {
-            if activate {
-                let _ = self.dock.set_active_tab(path);
-            }
+    /// A document when there's none: beside the left panels, or the right
+    /// ones, in the middle of the window.
+    fn documents_place(&mut self, tab: Tab) {
+        let surface = self.dock.main_surface_mut();
+        if surface.is_empty() {
+            *surface = egui_dock::Tree::new(vec![tab]);
             return;
         }
-        match self.dock.find_tab_from(Tab::is_side).and_then(|p| self.dock.leaf_mut(p.node_path()).ok()) {
-            Some(leaf) => {
-                let active = leaf.active;
-                leaf.append_tab(tab);
-                if !activate {
-                    leaf.active = active;
-                }
+        let left = surface.find_tab_from(|t| matches!(t, Tab::Panel(p) if p.on_left())).map(|(n, _)| n);
+        let right = surface.find_tab_from(|t| matches!(t, Tab::Panel(p) if !p.on_left())).map(|(n, _)| n);
+        match (left, right) {
+            (Some(node), _) => {
+                surface.split_right(node, 0.3, vec![tab]);
             }
-            None => {
-                self.dock.main_surface_mut().split_right(NodeIndex::root(), 0.76, vec![tab]);
+            (None, Some(node)) => {
+                surface.split_left(node, 0.7, vec![tab]);
             }
+            (None, None) => surface.push_to_first_leaf(tab),
         }
     }
 
@@ -850,39 +840,38 @@ impl RedForgeApp {
                         ui.add_space(10.0);
                     }
                     ui.label(egui::RichText::new("Folder").font(theme::strong(theme::SIZE)));
-                    ui.horizontal(|ui| {
-                        let browse = 96.0;
-                        let width = ui.available_width() - browse - ui.spacing().item_spacing.x;
-                        let field = ui.add(
-                            egui::TextEdit::singleline(input)
-                                .desired_width(width)
-                                .min_size(egui::vec2(width, 30.0))
-                                .vertical_align(egui::Align::Center)
-                                .hint_text("The folder with RDR2.exe"),
-                        );
-                        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            chosen = Some(PathBuf::from(input.trim()));
-                        }
-                        let button = egui::Button::new(theme::icon_text(icon::FOLDER_OPEN, "Browse…"))
-                            .min_size(egui::vec2(browse, 30.0));
-                        if ui.add(button).clicked()
+                    let size = egui::vec2(ui.available_width(), theme::H_BUTTON);
+                    ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui::secondary(ui, icon::FOLDER_OPEN, "Browse…").clicked()
                             && let Some(dir) =
                                 rfd::FileDialog::new().set_title("The Red Dead Redemption 2 folder").pick_folder()
                         {
                             *input = dir.display().to_string();
                         }
+                        let field = ui.add(
+                            egui::TextEdit::singleline(input)
+                                .desired_width(ui.available_width())
+                                .min_size(egui::vec2(0.0, theme::H_BUTTON))
+                                .vertical_align(egui::Align::Center)
+                                .background_color(theme::FIELD)
+                                .margin(egui::Margin::symmetric(8, 4))
+                                .hint_text("The folder with RDR2.exe"),
+                        );
+                        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            chosen = Some(PathBuf::from(input.trim()));
+                        }
                     });
                     if let Some(e) = error {
-                        ui.add_space(4.0);
-                        let red = ui.visuals().error_fg_color;
-                        ui.label(egui::RichText::new(format!("{}  {e}", icon::WARNING)).color(red));
+                        ui.add_space(theme::SP_S);
+                        ui::banner(ui, ui::Tone::Warn, icon::WARNING, e, None);
                     }
                     ui.add_space(18.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(!input.trim().is_empty(), theme::primary("Open")).clicked() {
+                        let open = ui.add_enabled_ui(!input.trim().is_empty(), |ui| ui::primary(ui, "", "Open"));
+                        if open.inner.clicked() {
                             chosen = Some(PathBuf::from(input.trim()));
                         }
-                        if previous.is_some() && ui.add(theme::secondary("Cancel")).clicked() {
+                        if previous.is_some() && ui::secondary(ui, "", "Cancel").clicked() {
                             back = true;
                         }
                     });
@@ -937,9 +926,7 @@ fn drop_card(ctx: &egui::Context, what: Dropping) {
         Dropping::Project => {
             (icon::FILE_ARROW_DOWN, "Drop to open the project", "RedForge asks before closing the one open")
         }
-        Dropping::Files => {
-            (icon::FILE_PLUS, "Drop to add to the project", "XML from Sollumz becomes the game's file")
-        }
+        Dropping::Files => (icon::FILE_PLUS, "Drop to add to the project", "XML from Sollumz becomes the game's file"),
         Dropping::Unknown => {
             (icon::FILE_ARROW_DOWN, "Drop a project to open it", "or game files and their XML to add them")
         }
@@ -985,26 +972,9 @@ fn install_row(ui: &mut egui::Ui, selected: bool, launcher: &str, path: &str) ->
     row
 }
 
-/// The fixed tabs' titles.
-fn tab_title(t: &Tab) -> &'static str {
-    match t {
-        Tab::Project => "Project",
-        Tab::Hierarchy => "Hierarchy",
-        Tab::GameFiles => "Game Files",
-        Tab::Properties => "Properties",
-        _ => "",
-    }
-}
-
-/// The layout to start with, as the C#'s: project and game files on the left
-/// with the hierarchy under them, documents in the middle (Properties joins
-/// on the right with the world map).
+/// The documents to start with: the welcome page.
 fn default_dock() -> DockState<Tab> {
-    let mut dock = DockState::new(vec![Tab::Welcome]);
-    let surface = dock.main_surface_mut();
-    let [_, left] = surface.split_left(NodeIndex::root(), 0.22, vec![Tab::Project, Tab::GameFiles]);
-    surface.split_below(left, 0.6, vec![Tab::Hierarchy]);
-    dock
+    DockState::new(vec![Tab::Welcome])
 }
 
 /// Made-up mouse events for testing the gizmo.
@@ -1083,7 +1053,7 @@ impl RedForgeApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                     if let Some(s) = search {
-                        self.show_side_tab(Tab::Objects, true);
+                        self.show_panel(Panel::Assets);
                         self.objects.set_search(&s);
                         self.objects.choose_first = true;
                     }
@@ -1101,7 +1071,7 @@ impl RedForgeApp {
                         }
                     }
                     self.show_pause_map();
-                    self.show_side_tab(Tab::Properties, true);
+                    self.show_panel(Panel::Inspector);
                     if let Ok(v) = std::env::var("REDFORGE_PAUSEMAP_VIEW") {
                         let n: Vec<f64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                         if let [x0, y0, x1, y1] = n[..] {
@@ -1109,9 +1079,11 @@ impl RedForgeApp {
                         }
                     }
                     if let (Ok(want), Some(ed)) = (std::env::var("REDFORGE_PAUSEMAP_SELECT"), self.editor.as_ref()) {
-                        let found = ed.pause_map().objects.iter().find(|o| {
-                            rf_editor::pausemap::project::object_name(o).eq_ignore_ascii_case(&want)
-                        });
+                        let found = ed
+                            .pause_map()
+                            .objects
+                            .iter()
+                            .find(|o| rf_editor::pausemap::project::object_name(o).eq_ignore_ascii_case(&want));
                         if let Some(o) = found {
                             self.pause.select(vec![o.id().to_owned()]);
                         }
@@ -1187,10 +1159,8 @@ impl RedForgeApp {
             Some(t) if !a.requested && t.elapsed().as_secs_f32() > a.delay - 1.0 && !a.tab_shown => {
                 // REDFORGE_SHOW_TAB=<title> brings a tab to the front for the screenshot.
                 a.tab_shown = true;
-                if let Ok(title) = std::env::var("REDFORGE_SHOW_TAB")
-                    && let Some(path) = self.dock.find_tab_from(|t| tab_title(t) == title)
-                {
-                    let _ = self.dock.set_active_tab(path);
+                if let Ok(title) = std::env::var("REDFORGE_SHOW_TAB") {
+                    self.show_named(&title);
                 }
             }
             Some(t) if !a.requested && t.elapsed().as_secs_f32() > a.delay => {
@@ -1233,21 +1203,22 @@ impl RedForgeApp {
     }
 }
 
+/// The documents, in the dock.
 struct Tabs<'a> {
+    /// The Outliner's title (Bones, Map layers).
+    outliner: &'static str,
+    /// The documents open (the welcome page apart): the last one closed
+    /// leaves the welcome page in its place.
+    documents: usize,
+    /// The panels' places, filled once the dock is drawn.
+    slots: &'a mut Vec<(Panel, egui::Rect, egui::LayerId, egui::Rect)>,
     gpu: &'a Gpu,
     game: Option<&'a Arc<Game>>,
     editor: Option<&'a mut Editor>,
     tools: &'a mut Tools,
-    properties: &'a mut Properties,
     project: &'a mut ProjectPane,
-    hierarchy: &'a mut Hierarchy,
     pause: &'a mut crate::pausemap::PauseMap,
-    map_layers: &'a mut crate::pausemap::layers::Layers,
-    browser: &'a mut Browser,
     settings: &'a mut Settings,
-    /// What the Game Files browser asked to open.
-    action: &'a mut Option<BrowserAction>,
-    objects: &'a mut Objects,
     /// The welcome page asked for the world map (at a place, or where it starts).
     open_world: &'a mut Option<String>,
     /// Where each panel is drawn ([`crate::tour`]'s names).
@@ -1362,16 +1333,15 @@ impl TabViewer for Tabs<'_> {
             Tab::Text(v) => icon_text(icon::FILE_CODE, &v.title),
             Tab::Hex(v) => icon_text(icon::BINARY, &format!("{} (hex)", v.title)),
             Tab::Map(v) => icon_text(icon::MAP_TRIFOLD, &v.title),
-            Tab::Properties => icon_text(icon::SLIDERS_HORIZONTAL, "Properties"),
-            Tab::Project => icon_text(icon::FOLDER_OPEN, "Project"),
-            Tab::Hierarchy => icon_text(icon::TREE_STRUCTURE, "Hierarchy"),
-            Tab::GameFiles => icon_text(icon::PACKAGE, "Game Files"),
-            Tab::Objects => icon_text(icon::SHAPES, "Objects"),
             Tab::PauseMap if self.editor.as_deref().is_some_and(Editor::pause_map_dirty) => {
                 icon_text(icon::MAP_PIN_AREA, "Pause map •")
             }
             Tab::PauseMap => icon_text(icon::MAP_PIN_AREA, "Pause map"),
-            Tab::MapLayers => icon_text(icon::STACK, "Map layers"),
+            Tab::Panel(p) => {
+                let info = p.cmd().info();
+                let title = if *p == Panel::Outliner { self.outliner } else { info.label };
+                icon_text(info.glyph, title)
+            }
         }
         .into()
     }
@@ -1386,27 +1356,41 @@ impl TabViewer for Tabs<'_> {
             | Tab::Text(_)
             | Tab::Hex(_)
             | Tab::Map(_) => egui::Id::new(tab_key(tab)),
-            Tab::Properties => egui::Id::new("properties"),
-            Tab::Project => egui::Id::new("project"),
-            Tab::Hierarchy => egui::Id::new("hierarchy"),
-            Tab::GameFiles => egui::Id::new("game-files"),
-            Tab::Objects => egui::Id::new("objects"),
             Tab::PauseMap => egui::Id::new("pause-map"),
-            Tab::MapLayers => egui::Id::new("map-layers"),
+            Tab::Panel(p) => egui::Id::new(("panel-tab", *p)),
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
-        let panel = match tab {
-            Tab::Project => tour::PROJECT,
-            Tab::Hierarchy => tour::HIERARCHY,
-            Tab::GameFiles => tour::GAME_FILES,
-            Tab::Properties => tour::PROPERTIES,
-            Tab::Objects => tour::OBJECTS,
-            _ => tour::DOCUMENTS,
-        };
-        self.rects.insert(panel, ui.max_rect());
+    /// The panels scroll what they want themselves.
+    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
+            Tab::Panel(_) => [false; 2],
+            _ => [true; 2],
+        }
+    }
+
+    /// The panels go to windows of their own (see `app/shell.rs`); the
+    /// documents stay in the dock.
+    fn allowed_in_windows(&self, tab: &mut Tab) -> bool {
+        matches!(tab, Tab::Panel(_))
+    }
+
+    /// The welcome page is there when nothing else is.
+    fn is_closeable(&self, tab: &Tab) -> bool {
+        !matches!(tab, Tab::Welcome)
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        if let Tab::Panel(p) = tab {
+            // Its place: filled once the dock is drawn.
+            let rect = ui.available_rect_before_wrap();
+            self.slots.push((*p, rect, ui.layer_id(), ui.clip_rect()));
+            ui.allocate_rect(rect, egui::Sense::hover());
+            return;
+        }
+        self.rects.insert(tour::DOCUMENTS, ui.max_rect());
+        match tab {
+            Tab::Panel(_) => {}
             Tab::Welcome => self.welcome_ui(ui),
             Tab::Model(v) => match self.game {
                 Some(g) => v.ui(ui, self.gpu, &g.hashes),
@@ -1419,14 +1403,18 @@ impl TabViewer for Tabs<'_> {
                 let file = v.file().map(Path::to_path_buf);
                 // Listed in it, that is: one saved into a project's folder isn't until it's added.
                 v.in_project = self.editor.as_deref().filter(|e| e.project.is_some()).map(|e| {
-                    file.as_ref().is_some_and(|f| e.project_entries().iter().any(|entry| entry.path.as_ref() == Some(f)))
+                    file.as_ref()
+                        .is_some_and(|f| e.project_entries().iter().any(|entry| entry.path.as_ref() == Some(f)))
                 });
                 v.ui(ui, self.gpu);
                 // One saved into a folder of the project is the project's, without asking.
                 let folders = v.in_project == Some(false)
-                    && self.editor.as_deref().and_then(|e| e.project.as_ref()).zip(file.as_ref()).is_some_and(|(p, f)| {
-                        f.exists() && p.in_folders(f) && !p.excluded.contains(f)
-                    });
+                    && self
+                        .editor
+                        .as_deref()
+                        .and_then(|e| e.project.as_ref())
+                        .zip(file.as_ref())
+                        .is_some_and(|(p, f)| f.exists() && p.in_folders(f) && !p.excluded.contains(f));
                 if (std::mem::take(&mut v.add_to_project) || folders)
                     && let (Some(file), Some(ed)) = (file, self.editor.as_deref_mut())
                 {
@@ -1460,61 +1448,6 @@ impl TabViewer for Tabs<'_> {
                     ui.label("The game isn't loaded.");
                 }
             },
-            Tab::MapLayers => match self.editor.as_deref_mut() {
-                Some(ed) => self.map_layers.ui(ui, self.pause, ed),
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
-            Tab::Properties if self.pause.active => match self.editor.as_deref_mut() {
-                Some(ed) => {
-                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                        crate::pausemap::inspector::ui(ui, self.pause, ed, self.settings);
-                    });
-                }
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
-            Tab::Properties => match self.editor.as_deref_mut() {
-                Some(ed) => self.properties.ui(ui, ed, Some(self.tools)),
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
-            Tab::Project => match self.editor.as_deref_mut() {
-                Some(ed) => self.project.ui(ui, ed, self.settings),
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
-            Tab::Hierarchy => match self.editor.as_deref_mut() {
-                Some(ed) => {
-                    if let Some(node) = self.project.picked_map.take() {
-                        self.hierarchy.show_map(node, ed);
-                    }
-                    self.hierarchy.ui(ui, ed, self.tools)
-                }
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
-            Tab::GameFiles => match self.game {
-                Some(g) => {
-                    if let Some(a) = self.browser.ui(ui, g, self.settings) {
-                        *self.action = Some(a);
-                    }
-                }
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
-            Tab::Objects => match self.game {
-                Some(g) => self.objects.ui(ui, self.gpu, g, self.editor.as_deref_mut(), self.tools),
-                None => {
-                    ui.label("The game isn't loaded.");
-                }
-            },
         }
     }
 
@@ -1531,8 +1464,12 @@ impl TabViewer for Tabs<'_> {
                 }
                 v.free(self.gpu)
             }
-            Tab::Objects => self.objects.free(self.gpu),
             _ => {}
+        }
+        // The last document: the welcome page in its place.
+        if self.documents <= 1 && !matches!(tab, Tab::Panel(_) | Tab::Welcome) {
+            *tab = Tab::Welcome;
+            return egui_dock::widgets::tab_viewer::OnCloseResponse::Ignore;
         }
         egui_dock::widgets::tab_viewer::OnCloseResponse::Close
     }
@@ -1550,7 +1487,7 @@ impl eframe::App for RedForgeApp {
         if !self.keeps_session() {
             return;
         }
-        eframe::set_value(storage, crate::session::DOCK, &crate::session::saved_dock(&self.dock));
+        eframe::set_value(storage, crate::session::LAYOUT, &crate::session::kept_layout(&self.dock));
         let world = self.dock.iter_all_tabs().find_map(|(_, t)| match t {
             Tab::Map(v) if v.is_world() => Some(v.state()),
             _ => None,
@@ -1717,200 +1654,31 @@ impl eframe::App for RedForgeApp {
         }
 
         self.take_projects(ctx);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
-            self.shortcuts_open = !self.shortcuts_open;
-        }
-        crate::help::shortcuts(ctx, &mut self.shortcuts_open);
+        // The commands' keys (Ctrl+S, Ctrl+K, F1…), and Help's windows.
+        self.command_keys(ctx);
+        crate::help::shortcuts(ctx, &mut self.shortcuts_open, &commands::command_shortcuts());
         crate::help::about(ctx, &mut self.about_open, &self.icon);
+        self.preferences_ui(ctx);
+        if let Some(ed) = self.editor.as_mut().filter(|_| matches!(self.game, GameState::Ready(_))) {
+            self.project_pane.export_window(ctx, ed, &mut self.settings);
+        }
+        if let Some(g) = &mut self.gallery {
+            g.show(ctx);
+        }
 
         let game_ready = matches!(self.game, GameState::Ready(_));
-        let bar = egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(8, 4));
-        egui::Panel::top("menu").frame(bar).show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.add(egui::Image::new(&self.icon).fit_to_exact_size(egui::vec2(18.0, 18.0)));
-                ui.menu_button("File", |ui| {
-                    if let Some(ed) = self.editor.as_mut().filter(|_| game_ready) {
-                        self.project_pane.file_menu(ui, ed, &mut self.settings);
-                        ui.separator();
-                    }
-                    if game_ready {
-                        if ui
-                            .button("New animation")
-                            .on_hover_text("Pose a ped's bones at frames, and export the ycd")
-                            .clicked()
-                        {
-                            self.new_animation(ctx);
-                            ui.close();
-                        }
-                        if ui.button("Open animation…").clicked() {
-                            self.open_animation(ctx, None);
-                            ui.close();
-                        }
-                        ui.separator();
-                    }
-                    if ui.button("Game folder…").clicked() {
-                        match &self.editor {
-                            Some(ed) if ed.has_unsaved() && game_ready => self.project_pane.ask(Ask::GameFolder),
-                            _ => self.ask_game_folder(),
-                        }
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.add(egui::Button::new("Quit").shortcut_text("Ctrl+Q")).clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-                if let GameState::Ready(g) = &self.game {
-                    let g = g.clone();
-                    if let Some(ed) = &mut self.editor {
-                        ui.menu_button("Edit", |ui| {
-                            let undo = ed.undo_labels().next().map(|l| format!("Undo {l}"));
-                            if ui
-                                .add_enabled(
-                                    undo.is_some(),
-                                    egui::Button::new(undo.as_deref().unwrap_or("Undo")).shortcut_text("Ctrl+Z"),
-                                )
-                                .clicked()
-                            {
-                                self.tools.undo(ed);
-                            }
-                            let redo = ed.redo_labels().next().map(|l| format!("Redo {l}"));
-                            if ui
-                                .add_enabled(
-                                    redo.is_some(),
-                                    egui::Button::new(redo.as_deref().unwrap_or("Redo")).shortcut_text("Ctrl+Y"),
-                                )
-                                .clicked()
-                            {
-                                self.tools.redo(ed);
-                            }
-                            ui.separator();
-                            let any = !ed.selection().is_empty();
-                            if ui.add_enabled(any, egui::Button::new("Cut").shortcut_text("Ctrl+X")).clicked() {
-                                self.tools.copy(ctx, ed);
-                                self.tools.delete(ed);
-                            }
-                            if ui.add_enabled(any, egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
-                                self.tools.copy(ctx, ed);
-                            }
-                            if ui
-                                .add_enabled(ed.can_paste(), egui::Button::new("Paste").shortcut_text("Ctrl+V"))
-                                .clicked()
-                            {
-                                self.tools.paste(ed);
-                            }
-                            if ui.add_enabled(any, egui::Button::new("Duplicate").shortcut_text("Ctrl+D")).clicked() {
-                                self.tools.duplicate(ed);
-                            }
-                            if ui.add_enabled(any, egui::Button::new("Delete").shortcut_text("Del")).clicked() {
-                                self.tools.delete(ed);
-                            }
-                            ui.separator();
-                            let drop = egui::Button::new("Drop to ground").shortcut_text("End");
-                            if ui
-                                .add_enabled(any, drop)
-                                .on_hover_text("Onto the terrain or building under it")
-                                .clicked()
-                            {
-                                self.tools.drop = true;
-                            }
-                            if ui
-                                .add_enabled(any, egui::Button::new("Cut the navmesh under it"))
-                                .on_hover_text(crate::map::navdraw::CUT_UNDER)
-                                .clicked()
-                            {
-                                self.tools.cut_navmesh_under(ed);
-                            }
-                            ui.separator();
-                            if ui
-                                .add_enabled(any, egui::Button::new("Edit in Blender").shortcut_text("Ctrl+B"))
-                                .clicked()
-                            {
-                                self.tools.blender = true;
-                            }
-                            if ui
-                                .add_enabled(any, egui::Button::new("Export selection…"))
-                                .on_hover_text("The models as XML, with the textures they use as DDS files")
-                                .clicked()
-                            {
-                                self.tools.export_selection = true;
-                            }
-                        });
-                    }
-                    ui.menu_button("View", |ui| {
-                        if ui.button("World map").clicked() {
-                            self.open_world(&g, None);
-                            ui.close();
-                        }
-                        for (label, tab) in
-                            [("Project", Tab::Project), ("Hierarchy", Tab::Hierarchy), ("Game Files", Tab::GameFiles)]
-                        {
-                            if ui.button(label).clicked() {
-                                self.show_pane(tab);
-                                ui.close();
-                            }
-                        }
-                        if ui.button("Properties").clicked() {
-                            self.show_side_tab(Tab::Properties, true);
-                            ui.close();
-                        }
-                        if ui.button("Objects").clicked() {
-                            self.show_side_tab(Tab::Objects, true);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Pause map").on_hover_text("The game's pause map and minimap, to draw on").clicked() {
-                            self.show_pause_map();
-                            ui.close();
-                        }
-                        if ui.button("Map layers").clicked() {
-                            self.show_pane(Tab::MapLayers);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Reset layout").on_hover_text("The panes where they are at first").clicked() {
-                            self.reset_layout();
-                            ui.close();
-                        }
-                    });
-                }
-                ui.menu_button("Help", |ui| {
-                    if ui.add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1")).clicked() {
-                        self.shortcuts_open = true;
-                        ui.close();
-                    }
-                    if ui.add_enabled(game_ready, egui::Button::new("Tour of the panels")).clicked() {
-                        self.tour.start();
-                        ui.close();
-                    }
-                    ui.separator();
-                    self.update.help_menu(ui, &mut self.settings);
-                    ui.separator();
-                    if ui.button("About RedForge").clicked() {
-                        self.about_open = true;
-                        ui.close();
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.update.badge(ui));
-            });
-        });
+        self.title_bar(ui);
         // The update's window and What's new (once the loading screen has gone).
         if self.update.windows(ctx, &mut self.settings, game_ready && self.loading.is_none()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        if game_ready {
-            self.mode_switch(ctx);
-        }
-
         let game = match &self.game {
-            GameState::Ready(g) => Some(g.clone()),
+            GameState::Ready(g) => g.clone(),
             GameState::NoFolder { .. } => {
                 self.folder_ui(ui);
                 self.folder_shot(ctx);
+                self.palette_ui(ctx);
                 return;
             }
             GameState::Loading { status, started, .. } => {
@@ -1929,64 +1697,32 @@ impl eframe::App for RedForgeApp {
             }
         }
 
-        egui::Panel::bottom("status").frame(bar).show(ui, |ui| {
-            use crate::theme::icon;
-            ui.horizontal(|ui| {
-                if let Some(g) = &game {
-                    let files =
-                        format!("{}  {} files in {} archives", icon::PACKAGE, g.fs.file_count(), g.fs.archives.len());
-                    ui.label(egui::RichText::new(files).small().weak());
-                    ui.separator();
-                    ui.label(egui::RichText::new(g.folder.display().to_string()).small().weak());
-                }
-                // The version installed at the right end, whether a game is open or not.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).small().weak())
-                        .on_hover_text(concat!("RedForge ", env!("CARGO_PKG_VERSION")));
-                    if self.blender.as_ref().is_some_and(BlenderLink::connected) {
-                        ui.separator();
-                        let on = egui::Color32::from_rgb(110, 200, 120);
-                        ui.label(egui::RichText::new(format!("{}  Blender", icon::CIRCLE)).small().color(on))
-                            .on_hover_text("The Blender add-on is connected");
-                    }
-                });
-            });
-        });
-
         // Blender's requests, answered between frames.
-        if let (Some(b), Some(ed), Some(g)) = (&mut self.blender, &mut self.editor, &game) {
-            b.poll(ed, g);
+        if let (Some(b), Some(ed)) = (&mut self.blender, &mut self.editor) {
+            b.poll(ed, &game);
         }
         // The project's files changed the game data: the caches start over.
-        if let (Some(ed), Some(g)) = (&mut self.editor, &game)
+        if let Some(ed) = &mut self.editor
             && let Some(data) = ed.take_data_change()
         {
-            g.set_data(data);
+            game.set_data(data);
         }
 
-        // The project's and the editing keys, wherever the focus is (but in
-        // a text field, or while a question waits).
-        if let Some(ed) = &mut self.editor {
-            let (pane, settings) = (&mut self.project_pane, &mut self.settings);
-            let key = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
-            if pane.is_exporting() {
-                // Its window is in front.
-            } else if key(egui::Key::S) {
-                pane.save_all(ed, settings);
-            } else if key(egui::Key::O) {
-                pane.open_dialog(ed, settings);
-            } else if key(egui::Key::E) {
-                pane.export_now(ed, settings);
-            }
-            if !ctx.text_edit_focused() && !pane.asking() && !self.tour.is_open() {
-                if self.pause.active {
-                    crate::pausemap::pane::edit_keys(ctx, &mut self.pause, ed, &mut self.tools);
-                } else {
-                    self.tools.edit_keys(ctx, ed);
-                }
+        // The editing keys, wherever the focus is (but in a text field, or
+        // while a question waits).
+        if let Some(ed) = &mut self.editor
+            && !ctx.text_edit_focused()
+            && !self.project_pane.asking()
+            && !self.tour.is_open()
+            && self.palette.is_none()
+        {
+            if self.pause.active {
+                crate::pausemap::pane::edit_keys(ctx, &mut self.pause, ed, &mut self.tools);
+            } else {
+                self.tools.edit_keys(ctx, ed);
             }
         }
-        // Edit in Blender, from the menu, the map's toolbar, Hierarchy or Ctrl+B.
+        // Edit in Blender, from the menu, the map's toolbar, the Outliner or Ctrl+B.
         self.tools.blender_connected = self.blender.as_ref().is_some_and(BlenderLink::connected);
         if std::mem::take(&mut self.tools.blender) {
             let any = self.editor.as_ref().is_some_and(|ed| !ed.selection().is_empty());
@@ -1998,14 +1734,12 @@ impl eframe::App for RedForgeApp {
             }
         }
         // The project to open at start, or from outside, with the Project
-        // pane in front; and its questions.
+        // panel open; and its questions.
+        if self.editor.is_some() && self.incoming.is_some() {
+            self.show_panel(Panel::Project);
+        }
         if let Some(ed) = &mut self.editor {
             let incoming = self.incoming.take();
-            if incoming.is_some()
-                && let Some(path) = self.dock.find_tab_from(|t| matches!(t, Tab::Project))
-            {
-                let _ = self.dock.set_active_tab(path);
-            }
             self.project_pane.unsaved_animations = self
                 .dock
                 .iter_all_tabs()
@@ -2029,25 +1763,23 @@ impl eframe::App for RedForgeApp {
         if let Some(file) = self.project_pane.open_animation.take() {
             self.open_animation(ctx, Some(file));
         }
-        if std::mem::take(&mut self.reopen_world)
-            && let Some(g) = &game
-        {
-            self.open_world(g, None);
+        if std::mem::take(&mut self.reopen_world) {
+            self.open_world(&game, None);
         }
-        // Game files dropped: into the project, with its pane in front.
+        // Game files dropped: into the project, with its panel open.
         if !self.adding.is_empty()
             && let Some(ed) = &mut self.editor
         {
             let files = std::mem::take(&mut self.adding);
             self.project_pane.add_files(ed, &mut self.settings, files);
-            self.focus_tab(|t| matches!(t, Tab::Project));
+            self.show_panel(Panel::Project);
         }
         if self.keeps_session() {
             crate::session::remember_tools(&self.tools, &mut self.settings);
         }
 
         // The tour: the first time the game is open (once the loading screen
-        // is gone), with its step's panel in front.
+        // is gone), with its step's panel shown.
         if self.settings.get(TOUR_DONE).is_none() && self.loading.is_none() && !self.tour.is_open() {
             match (&self.auto, std::env::var("REDFORGE_TOUR").ok().and_then(|s| s.parse().ok())) {
                 (None, _) => self.tour.start(),
@@ -2055,65 +1787,94 @@ impl eframe::App for RedForgeApp {
                 (Some(_), None) => {}
             }
         }
-        match self.tour.target() {
-            Some(tour::PROJECT) => self.show_side_tab(Tab::Project, true),
-            Some(tour::HIERARCHY) => self.show_side_tab(Tab::Hierarchy, true),
-            Some(tour::GAME_FILES) => self.show_side_tab(Tab::GameFiles, true),
-            Some(tour::PROPERTIES) => self.show_side_tab(Tab::Properties, true),
-            Some(tour::OBJECTS) => self.show_side_tab(Tab::Objects, true),
-            _ => {}
+        self.show_tour_target();
+
+        // The place tool's "Change", or P with nothing chosen: Assets.
+        if std::mem::take(&mut self.tools.open_assets) {
+            self.show_panel(Panel::Assets);
         }
+        // The Inspector's archetype: Assets, searching for it.
+        if let Some(name) = self.tools.find_in_assets.take() {
+            self.objects.set_search(&name);
+            self.show_panel(Panel::Assets);
+        }
+
+        // The bars around the dock, then the dock: the documents, and the
+        // panels' places in it, filled once it's drawn.
         self.panel_rects.clear();
-        let mut action = None;
+        self.status_bar(ui, Some(&game));
+        self.activity_bar(ui);
         let mut open_world = None;
         // The islands, with the gap around them too.
         let gap = crate::theme::GAP;
         let around = egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::same(gap));
         egui::CentralPanel::default().frame(around).show(ui, |ui| {
+            let documents =
+                self.dock.iter_all_tabs().filter(|(_, t)| !matches!(t, Tab::Welcome | Tab::Panel(_))).count();
+            let outliner = self.panel_title(Panel::Outliner);
+            let eject = &mut self.dock.translations.tab_context_menu.eject_button;
+            if eject != "Open in its own window" {
+                *eject = "Open in its own window".into();
+            }
             let mut tabs = Tabs {
+                outliner,
+                documents,
+                slots: &mut self.slots,
                 gpu: &self.gpu,
-                game: game.as_ref(),
+                game: Some(&game),
                 editor: self.editor.as_mut(),
                 tools: &mut self.tools,
-                properties: &mut self.properties,
                 project: &mut self.project_pane,
-                hierarchy: &mut self.hierarchy,
                 pause: &mut self.pause,
-                map_layers: &mut self.map_layers,
-                browser: &mut self.browser,
                 settings: &mut self.settings,
-                action: &mut action,
-                objects: &mut self.objects,
                 open_world: &mut open_world,
                 rects: &mut self.panel_rects,
                 icon: &self.icon,
             };
-            DockArea::new(&mut self.dock).style(crate::theme::dock(ui.style())).show_inside(ui, &mut tabs);
+            DockArea::new(&mut self.dock)
+                .style(crate::theme::dock(ui.style()))
+                .show_leaf_collapse_buttons(false)
+                .show_leaf_close_all_buttons(false)
+                .show_inside(ui, &mut tabs);
         });
-        match (action, &game) {
-            (Some(BrowserAction::Export(files, how)), Some(g)) => {
+        // The panels in the dock, now that the dock is drawn (the Outliner
+        // and the Inspector show the animation's, another tab of it).
+        let mut action = None;
+        for (panel, rect, layer, clip) in std::mem::take(&mut self.slots) {
+            let id = egui::Id::new(("panel", panel));
+            let mut child = egui::Ui::new(ctx.clone(), id, egui::UiBuilder::new().layer_id(layer).max_rect(rect));
+            child.set_clip_rect(clip.intersect(rect.expand(12.0)));
+            action = self.panel_ui(&mut child, panel, &game).or(action);
+            self.panel_rects.insert(panel.tour(), rect);
+        }
+        // Panels dragged out of the dock, or "Open in its own window": in
+        // windows of their own; and those windows.
+        self.windows_from_dock(ctx);
+        action = self.panel_windows(ctx, &game).or(action);
+        match action {
+            Some(BrowserAction::Export(files, how)) => {
                 let title = match how {
                     crate::export::How::Xml => "Export as XML to",
                     _ => "Extract to",
                 };
                 if let Some(folder) = crate::export::choose_folder(&mut self.settings, title) {
-                    self.export = Some(crate::export::game_files(g, files, how, folder));
+                    self.export = Some(crate::export::game_files(&game, files, how, folder));
                     self.tools.say("Exporting…");
                 }
             }
-            (Some(a), Some(g)) => self.open(ctx, g, a),
-            _ => {}
+            Some(a) => self.open(ctx, &game, a),
+            None => {}
         }
-        // The selection's models (Edit > Export selection…), and the export's end.
+        // The selection's models (Selection > Export the models…), and the export's end.
         if std::mem::take(&mut self.tools.export_selection)
-            && let (Some(g), Some(ed)) = (&game, &self.editor)
+            && let Some(ed) = &self.editor
         {
             let archetypes: Vec<u32> =
                 ed.selection().iter().filter_map(|id| ed.world.entity(*id).map(|e| e.archetype)).collect();
             if archetypes.is_empty() {
                 self.tools.fail("Select the objects whose models to export first");
             } else if let Some(folder) = crate::export::choose_folder(&mut self.settings, "Export the models to") {
-                self.export = Some(crate::export::models(g, archetypes, folder));
+                self.export = Some(crate::export::models(&game, archetypes, folder));
                 self.tools.say("Exporting…");
             }
         }
@@ -2130,8 +1891,8 @@ impl eframe::App for RedForgeApp {
                 None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             }
         }
-        if let (Some(place), Some(g)) = (open_world, &game) {
-            self.open_world(g, (!place.is_empty()).then_some(place.as_str()));
+        if let Some(place) = open_world {
+            self.open_world(&game, (!place.is_empty()).then_some(place.as_str()));
         }
         if self.tour.ui(ctx, &self.panel_rects) == TourEvent::Closed {
             self.settings.set(TOUR_DONE, "true");
@@ -2148,25 +1909,16 @@ impl eframe::App for RedForgeApp {
             }
         }
         crate::help::toast(ctx, &self.tools);
+        self.palette_ui(ctx);
         self.set_title(ctx);
+        self.remember_windows(ctx);
 
-        if let Some(g) = &game {
-            self.auto_shot(ctx, g);
-        }
+        self.auto_shot(ctx, &game);
 
-        // Viewers waiting on a background job need frames to notice it finishing.
-        let waiting = self.dock.iter_all_tabs().any(|(_, t)| match t {
-            Tab::Model(_) | Tab::Anim(_) | Tab::AnimEdit(_) | Tab::Texture(_) | Tab::Text(_) | Tab::Hex(_) => true,
-            // The map and Objects ask for frames themselves while they load.
-            Tab::Map(_)
-            | Tab::Welcome
-            | Tab::Properties
-            | Tab::Project
-            | Tab::Hierarchy
-            | Tab::GameFiles
-            | Tab::Objects
-            | Tab::PauseMap
-            | Tab::MapLayers => false,
+        // Viewers waiting on a background job need frames to notice it
+        // finishing (the map and the pause map ask for frames themselves).
+        let waiting = self.dock.iter_all_tabs().any(|(_, t)| {
+            matches!(t, Tab::Model(_) | Tab::Anim(_) | Tab::AnimEdit(_) | Tab::Texture(_) | Tab::Text(_) | Tab::Hex(_))
         });
         if waiting {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));

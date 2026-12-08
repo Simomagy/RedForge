@@ -8,6 +8,8 @@ use rf_formats::rpf8::FileRef;
 
 use super::{Job, status_ui};
 use crate::game::Game;
+use crate::theme;
+use crate::ui;
 
 pub struct HexViewer {
     pub title: String,
@@ -51,17 +53,25 @@ impl HexViewer {
             return;
         };
         let mut scroll_to = None;
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&self.path).small().weak());
-            ui.label(format!("{} bytes", data.len()));
-            ui.label("Go to");
-            let r = ui.add(egui::TextEdit::singleline(&mut self.goto).desired_width(80.0).hint_text("offset"));
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                let t = self.goto.trim().trim_start_matches("0x");
-                scroll_to = usize::from_str_radix(t, 16).ok().map(|o| o / 16);
-            }
+        ui::bar().show(ui, |ui| {
+            let size = egui::vec2(ui.available_width(), theme::H_FIELD + 4.0);
+            ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_min_size(size);
+                ui.spacing_mut().item_spacing.x = theme::SP_S;
+                let r = ui.allocate_ui(egui::vec2(100.0, theme::H_FIELD), |ui| ui::text(ui, &mut self.goto, "offset")).inner;
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let t = self.goto.trim().trim_start_matches("0x");
+                    scroll_to = usize::from_str_radix(t, 16).ok().map(|o| o / 16);
+                }
+                ui::caption(ui, "Go to").on_hover_text("An offset in hex, then Enter");
+                ui::divider(ui);
+                ui.label(egui::RichText::new(format!("{} bytes", data.len())).color(theme::SOFT));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&self.path).color(theme::WEAK)).truncate());
+                });
+            });
         });
-        ui.separator();
+        ui.add_space(theme::SP_S);
         let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
         let rows = data.len().div_ceil(16);
         let mut area = egui::ScrollArea::both().auto_shrink(false);

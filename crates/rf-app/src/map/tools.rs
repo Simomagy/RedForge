@@ -36,6 +36,9 @@ pub enum Tool {
     Brush,
     /// Clicks draw on the navmesh ([`Tools::draw`]), in "Navmesh" mode.
     Draw,
+    /// The navmesh of the selected polygons' box made again from the
+    /// collisions (the tool options bar's button); clicks select, as Select.
+    Make,
 }
 
 /// The snapping steps the C# offers.
@@ -114,6 +117,15 @@ pub struct Tools {
     /// when: a still mouse over a still map isn't picked again (for a while).
     picked: Option<(Pos2, Mat4, Instant)>,
     toast: Option<Toast>,
+    /// This session's messages, oldest first (the status bar's bell), and
+    /// how many came since the list was last looked at.
+    pub history: Vec<Toast>,
+    pub unread: usize,
+    /// Set to have the app show Assets (the place tool's "Change").
+    pub open_assets: bool,
+    /// Set to have the app show Assets searching for this (the Inspector's
+    /// archetype).
+    pub find_in_assets: Option<String>,
     /// What copying put on the clipboard: pasting it pastes the copied
     /// objects (Ctrl+V comes as the clipboard's text).
     copied: Option<String>,
@@ -146,6 +158,7 @@ pub struct Tools {
 }
 
 /// A message for a few seconds, over the bottom of the window.
+#[derive(Clone)]
 pub struct Toast {
     pub text: String,
     pub error: bool,
@@ -226,7 +239,18 @@ struct Pending {
 impl Default for Tools {
     fn default() -> Self {
         Self {
-            tool: Tool::Select,
+            // REDFORGE_TOOL=<name> starts with that tool (for testing): Move,
+            // Place, Brush, Make, Split, CutOut, Add...
+            tool: match std::env::var("REDFORGE_TOOL").as_deref() {
+                Ok("Move") => Tool::Move,
+                Ok("Rotate") => Tool::Rotate,
+                Ok("Scale") => Tool::Scale,
+                Ok("Place") => Tool::Place,
+                Ok("Brush") => Tool::Brush,
+                Ok("Make") => Tool::Make,
+                Ok("Split" | "CutOut" | "Add") => Tool::Draw,
+                _ => Tool::Select,
+            },
             local: false,
             snap_move: 0.0,
             snap_angle: 0.0,
@@ -253,7 +277,14 @@ impl Default for Tools {
             navmesh_ground: false,
             navmesh_moving: Vec::new(),
             navmesh_number: None,
-            draw: Default::default(),
+            draw: super::navdraw::Draw {
+                kind: match std::env::var("REDFORGE_TOOL").as_deref() {
+                    Ok("CutOut") => super::navdraw::Kind::CutOut,
+                    Ok("Add") => super::navdraw::Kind::Add,
+                    _ => super::navdraw::Kind::Split,
+                },
+                ..Default::default()
+            },
             navgen: Default::default(),
             navmesh_preview: None,
             selected_parts: Vec::new(),
@@ -268,6 +299,8 @@ impl Default for Tools {
             pending: None,
             picked: None,
             toast: None,
+            history: Vec::new(),
+            unread: 0,
             copied: None,
             blocked: false,
             last_move: None,
@@ -282,6 +315,8 @@ impl Default for Tools {
             grass_dab: None,
             grass_stroke: None,
             grass_seed: 1,
+            open_assets: false,
+            find_in_assets: None,
         }
     }
 }
@@ -296,9 +331,22 @@ impl Tools {
             self.selected_parts.clear();
             self.helper_preview.clear();
             self.navmesh_moving.clear();
-            if self.tool == Tool::Draw {
+            if !super::chrome::offers(mode, self.tool) {
                 self.tool = Tool::Select;
             }
+        }
+    }
+
+    /// A tool the layer hasn't (its rail's): Place and the brush, chosen from
+    /// Assets or with P and B, bring Objects; the others go back to Select.
+    pub fn keep_tool(&mut self) {
+        if super::chrome::offers(self.mode, self.tool) {
+            return;
+        }
+        if matches!(self.tool, Tool::Place | Tool::Brush) {
+            self.set_mode(Mode::Entity);
+        } else {
+            self.tool = Tool::Select;
         }
     }
 
@@ -545,12 +593,22 @@ pub fn to_ndc(rect: Rect, p: Pos2) -> Vec2 {
 impl Tools {
     /// Shows a message for a few seconds.
     pub fn say(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), error: false, at: Instant::now() });
+        self.tell(Toast { text: text.into(), error: false, at: Instant::now() });
     }
 
     /// Shows what went wrong, a little longer, in red.
     pub fn fail(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), error: true, at: Instant::now() });
+        self.tell(Toast { text: text.into(), error: true, at: Instant::now() });
+    }
+
+    /// The message shown, and kept in the history (the last 200).
+    fn tell(&mut self, toast: Toast) {
+        if self.history.len() >= 200 {
+            self.history.remove(0);
+        }
+        self.history.push(toast.clone());
+        self.unread += 1;
+        self.toast = Some(toast);
     }
 
     /// The message showing now.
@@ -859,7 +917,7 @@ impl Tools {
             Tool::Move => GizmoMode::all_translate(),
             Tool::Rotate => GizmoMode::all_rotate(),
             Tool::Scale => GizmoMode::all_scale(),
-            Tool::Select | Tool::Place | Tool::Brush | Tool::Draw => {
+            Tool::Select | Tool::Place | Tool::Brush | Tool::Draw | Tool::Make => {
                 self.finish_drag(editor);
                 return false;
             }
@@ -1260,7 +1318,10 @@ impl Tools {
         if pressed(Key::P) {
             match self.place_archetype {
                 Some(_) => self.tool = if self.tool == Tool::Place { Tool::Select } else { Tool::Place },
-                None => self.say("Choose what to place in Objects first"),
+                None => {
+                    self.say("Choose what to place in Assets first");
+                    self.open_assets = true;
+                }
             }
         }
         if pressed(Key::B) {
@@ -1294,8 +1355,14 @@ impl Tools {
         if pressed(Key::Period) {
             self.local = !self.local;
         }
+        // 1 to 0: the layers.
+        if let Some(mode) = super::chrome::layer_key(ui) {
+            self.set_mode(mode);
+        }
+        // A key for a tool the layer hasn't (Q in Lights) does nothing.
+        self.keep_tool();
         if pressed(Key::Escape) && !self.cancel_drag(editor) {
-            if matches!(self.tool, Tool::Place | Tool::Brush | Tool::Draw) {
+            if matches!(self.tool, Tool::Place | Tool::Brush | Tool::Draw | Tool::Make) {
                 self.tool = Tool::Select;
             } else {
                 editor.select(Vec::new());
@@ -1360,7 +1427,7 @@ fn readout(tool: Tool, start: &Placement, now: &Placement) -> Option<String> {
             let s = now.scale / start.scale.max(Vec3::splat(1e-6));
             Some(format!("× {:.2}, {:.2}", s.x, s.z))
         }
-        Tool::Select | Tool::Place | Tool::Brush | Tool::Draw => None,
+        Tool::Select | Tool::Place | Tool::Brush | Tool::Draw | Tool::Make => None,
     }
 }
 

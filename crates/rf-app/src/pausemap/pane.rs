@@ -1,6 +1,7 @@
 //! The Pause map tab: the game's map drawn on the GPU with what's drawn on
 //! it, the tools and their gestures (ported from the web app's map canvas),
-//! the editing chrome over it and the status bar.
+//! the layer tabs, the tool options bar, the rail and the view's buttons
+//! over it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,6 +24,7 @@ use super::gpu::{self, MapGpu, Paint, Theme};
 use super::{PauseMap, Tool};
 use crate::map::tools::{Tools, count};
 use crate::theme::{self, icon};
+use crate::ui;
 use crate::viewers::Gpu;
 
 /// Points a click may wander before it counts as a drag.
@@ -419,7 +421,7 @@ pub fn ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, gpu: &Gpu, tool
         pm.label_font =
             if ed.pause_assets.fonts.get("RDR Lino").is_some() { "RDR Lino".into() } else { DEFAULT_FONT.into() };
     }
-    toolbar(ui, pm, ed, tools);
+    chrome_top(ui, pm, ed, tools);
     // The pen's path ends when it can't go on (another tool, another shape
     // picked in Properties).
     let pen_kind =
@@ -429,123 +431,219 @@ pub fn ui(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, gpu: &Gpu, tool
     {
         finish_pen(pm, ed);
     }
-    status_bar(ui, pm, ed);
     canvas(ui, pm, ed, gpu, tools);
 }
 
-fn toolbar(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut Tools) {
-    let frame = egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 6 });
-    egui::Panel::top(egui::Id::new("pause-map-bar")).frame(frame).show_separator_line(false).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            theme::group(ui, |ui| {
-                for (tool, glyph, tip) in [
-                    (
-                        Tool::Select,
-                        icon::CURSOR,
-                        "Select (V): click, drag to move, Shift to add; the handles resize and turn",
-                    ),
-                    (
-                        Tool::Direct,
-                        icon::CURSOR_CLICK,
-                        "Direct select (A): a line's anchors and handles; Alt+click adds one",
-                    ),
-                    (Tool::Pen, icon::PEN_NIB, "Pen (P): click for corners, drag for curves; Enter ends"),
-                    (Tool::Text, icon::TEXT_T, "Label (T): click to place one"),
-                    (
-                        Tool::Building,
-                        icon::HOUSE_LINE,
-                        "Building (B): click, or drag its size; Freehand draws its outline as the pen does",
-                    ),
-                    (Tool::Erase, icon::ERASER, "Eraser (E): takes the game's own marks away ([ and ] size it)"),
-                    (Tool::Hand, icon::HAND, "Hand (H, or hold Space): drag the map"),
-                ] {
-                    if theme::tool(ui, pm.tool == tool, glyph, tip).clicked() {
-                        set_tool(pm, ed, tool);
-                    }
+/// The tools on the rail: the tool, its glyph, its name and its tip (the
+/// picture stamp, an action, goes after Erase).
+pub(super) const RAIL: [(Tool, &str, &str, &str); 7] = [
+    (Tool::Select, icon::CURSOR, "Select", "Select (V): click, drag to move, Shift to add; the handles resize and turn"),
+    (Tool::Direct, icon::CURSOR_CLICK, "Direct select", "Direct select (A): a line's anchors and handles; Alt+click adds one"),
+    (Tool::Pen, icon::PEN_NIB, "Pen", "Pen (P): click for corners, drag for curves; Enter ends"),
+    (Tool::Text, icon::TEXT_T, "Label", "Label (T): click to place one"),
+    (
+        Tool::Building,
+        icon::HOUSE_LINE,
+        "Building",
+        "Building (B): click, or drag its size; Freehand draws its outline as the pen does",
+    ),
+    (Tool::Erase, icon::ERASER, "Eraser", "Eraser (E): takes the game's own marks away ([ and ] size it)"),
+    (Tool::Hand, icon::HAND, "Hand", "Hand (H, or hold Space): drag the map"),
+];
+
+/// The map's layers, as tabs that show or hide them: glyph, name, what.
+const LAYERS: [(&str, &str, &str); 4] = [
+    (icon::TEXT_AA, "Labels", "the names of towns, regions and places"),
+    (icon::PATH, "Roads and lines", "roads, trails, railroads and borders"),
+    (icon::WAVES, "Water", "rivers, lakes and the sea"),
+    (icon::MOUNTAINS, "Relief and buildings", "the hills' shading and the buildings' footprints"),
+];
+
+/// The layer tabs and the tool options bar, over the map.
+fn chrome_top(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut Tools) {
+    let frame = egui::Frame::new().inner_margin(egui::Margin { bottom: theme::GAP, ..Default::default() });
+    let panel = egui::Panel::top(egui::Id::new("pause-map-chrome")).frame(frame);
+    panel.show_separator_line(false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, (glyph, name, what)) in LAYERS.into_iter().enumerate() {
+                let shown = pm.show[i];
+                let tip = format!("{name}: {what}. {}", if shown { "Shown: click to hide" } else { "Hidden: click to show" });
+                if ui::tab(ui, shown, if shown { glyph } else { icon::EYE_SLASH }, name, &tip).clicked() {
+                    pm.show[i] = !shown;
                 }
-                if theme::tool(ui, false, icon::IMAGE, "Picture stamp (I): a picture's dark pixels become ink")
-                    .clicked()
-                {
-                    pick_stamp(pm, ed, tools);
-                }
-            });
-            // What the drawing tool makes, by the tool rather than only in
-            // Properties.
-            match pm.tool {
-                Tool::Building => {
-                    theme::group(ui, |ui| {
-                        ui.label(egui::RichText::new("Shape").color(theme::WEAK));
-                        super::inspector::shape_combo(ui, "bar-shape", &mut pm.building_shape, |_| None);
-                    });
-                }
-                Tool::Pen => {
-                    theme::group(ui, |ui| {
-                        ui.label(egui::RichText::new("Style").color(theme::WEAK));
-                        super::inspector::style_combo(ui, "bar-style", &mut pm.line_style);
-                    });
-                }
-                _ => {}
             }
-            theme::group(ui, |ui| {
-                for (i, (glyph, name)) in [
-                    (icon::TEXT_AA, "Labels"),
-                    (icon::PATH, "Roads and lines"),
-                    (icon::WAVES, "Water"),
-                    (icon::MOUNTAINS, "Relief and buildings"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let tip = format!("{name}: {}", if pm.show[i] { "shown" } else { "hidden" });
-                    if theme::tool(ui, pm.show[i], glyph, &tip).clicked() {
-                        pm.show[i] = !pm.show[i];
-                    }
-                }
-                if theme::tool(ui, pm.grid, icon::GRID_FOUR, "The tiles' seams").clicked() {
-                    pm.grid = !pm.grid;
-                }
-            });
-            theme::group(ui, |ui| {
-                if theme::tool(ui, false, icon::CORNERS_OUT, "The whole map (0)").clicked()
-                    && let Some(r) = pm.view.rect
-                {
-                    pm.fit(r);
-                }
-                let world = pm.world_camera.map(|(p, _)| p);
-                let b = ui.add_enabled_ui(world.is_some(), |ui| {
-                    theme::tool(ui, false, icon::CROSSHAIR, "Where the world map's camera is")
-                });
-                if b.inner.clicked()
-                    && let (Some(p), Some(r)) = (world, pm.view.rect)
-                {
-                    let m = world_to_map(p[0], p[1]);
-                    pm.frame(
-                        r,
-                        Bounds { x0: m[0] - 60.0, y0: m[1] - 60.0, x1: m[0] + 60.0, y1: m[1] + 60.0 },
-                        1.0,
-                        64.0,
-                    );
-                }
-            });
-            theme::group(ui, |ui| {
-                if theme::tool(ui, false, icon::DOWNLOAD_SIMPLE, "Import a Map Editor or Aether Cartography project")
-                    .clicked()
-                {
-                    import(pm, ed, tools);
-                }
-                if theme::tool(
-                    ui,
-                    false,
-                    icon::UPLOAD_SIMPLE,
-                    "Save the drawing as a Map Editor project (map-project.json)",
-                )
-                .clicked()
-                {
+            let tip = if pm.grid { "The tiles' seams: shown" } else { "The tiles' seams: hidden" };
+            if ui::tab(ui, pm.grid, icon::GRID_FOUR, "Seams", tip).clicked() {
+                pm.grid = !pm.grid;
+            }
+        });
+        ui.add_space(theme::SP_S);
+        ui::bar().show(ui, |ui| {
+            let size = egui::vec2(ui.available_width(), theme::H_FIELD + 4.0);
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_min_size(size);
+                ui.spacing_mut().item_spacing.x = theme::SP_S;
+                let tip = "Save the drawing as a Map Editor project (map-project.json)";
+                if ui::bar_button(ui, icon::UPLOAD_SIMPLE, "Export").on_hover_text(tip).clicked() {
                     export(ed, tools);
                 }
+                let tip = "Add a Map Editor or Aether Cartography project's drawing";
+                if ui::bar_button(ui, icon::DOWNLOAD_SIMPLE, "Import").on_hover_text(tip).clicked() {
+                    import(pm, ed, tools);
+                }
+                ui::divider(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| options(ui, pm, ed));
             });
         });
     });
+}
+
+/// The tool options bar's content: what the tool makes, and how it's used.
+fn options(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &Editor) {
+    let hint = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(text).color(theme::SOFT)).truncate());
+    };
+    let glyph = RAIL.iter().find(|r| r.0 == pm.tool).map_or(icon::CURSOR, |r| r.1);
+    match pm.tool {
+        Tool::Pen => {
+            ui::caption(ui, "Style");
+            super::inspector::style_combo(ui, "bar-style", &mut pm.line_style, 150.0, true);
+            ui::divider(ui);
+            hint(ui, "Click for corners, drag for curves; click the first anchor to close, Enter to end");
+        }
+        Tool::Building => {
+            ui::caption(ui, "Shape");
+            super::inspector::shape_combo(ui, "bar-shape", &mut pm.building_shape, 150.0, true, |_| None);
+            ui::divider(ui);
+            hint(
+                ui,
+                if pm.building_shape == BuildingShape::Freehand {
+                    "Click for corners, drag for curves (Shift keeps 45° steps); Enter or the first anchor ends"
+                } else {
+                    "Click the map for a block, or drag its size"
+                },
+            );
+        }
+        Tool::Text => {
+            ui::caption(ui, "Preset");
+            super::inspector::preset_combo(ui, "bar-preset", &mut pm.label_preset, 150.0, true);
+            ui::caption(ui, "Font");
+            ui.label(egui::RichText::new(&pm.label_font).color(theme::TEXT));
+            ui::divider(ui);
+            hint(ui, "Click the map to place a label; its font is in the Inspector");
+        }
+        Tool::Erase => {
+            ui::caption(ui, "Takes away");
+            super::inspector::target_combo(ui, "bar-erase", &mut pm.erase_target, 150.0, true, true);
+            let mut radius = pm.erase_radius as f32;
+            if ui::bar_number(ui, "Radius", &mut radius, 2.0..=80.0, "", "Its size on the map ([ and ])").changed() {
+                pm.erase_radius = radius as f64;
+            }
+            ui::divider(ui);
+            hint(ui, "Paint over the game's own marks to take them away");
+        }
+        tool => {
+            ui.label(egui::RichText::new(glyph).color(theme::WEAK));
+            hint(
+                ui,
+                match tool {
+                    Tool::Direct => "Click a line or a freehand building for its anchors; Alt+click on it adds one",
+                    Tool::Hand => "Drag the map",
+                    _ if ed.pause_map().objects.is_empty() => {
+                        "Nothing drawn yet: the pen, labels and buildings are on the rail; Import takes a project"
+                    }
+                    _ => "Click a layer, or drag a box around some; Shift adds, the handles resize and turn",
+                },
+            );
+        }
+    }
+}
+
+/// The rail, the view's buttons and where the pointer is, over the map.
+fn overlays(ui: &egui::Ui, pm: &mut PauseMap, ed: &mut Editor, tools: &mut Tools, rect: Rect) {
+    let ctx = ui.ctx().clone();
+    let gap = theme::GAP as f32;
+    let area = |name: &str| egui::Area::new(egui::Id::new(name)).order(egui::Order::Middle).constrain_to(rect);
+    area("pause-map-rail").fixed_pos(rect.left_top() + Vec2::splat(gap)).show(&ctx, |ui| {
+        ui::overlay().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, (tool, glyph, _, tip)) in RAIL.into_iter().enumerate() {
+                // Selecting, drawing, then the hand.
+                if i == 2 || i == 6 {
+                    rail_line(ui);
+                }
+                if i == 6 {
+                    let tip = "Picture stamp (I): a picture's dark pixels become ink";
+                    if ui::tool_button(ui, false, icon::IMAGE, tip).clicked() {
+                        pick_stamp(pm, ed, tools);
+                    }
+                }
+                if ui::tool_button(ui, pm.tool == tool, glyph, tip).clicked() {
+                    set_tool(pm, ed, tool);
+                }
+            }
+        });
+    });
+    let view_area = area("pause-map-view").pivot(egui::Align2::LEFT_BOTTOM);
+    let view = view_area.fixed_pos(rect.left_bottom() + egui::vec2(gap, -gap)).show(&ctx, |ui| {
+        ui::overlay().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if ui::icon_button(ui, icon::CORNERS_OUT, "The whole map (0)").clicked() {
+                    pm.fit(rect);
+                }
+                let world = pm.world_camera.map(|(p, _)| p);
+                let tip = "Where the world map's camera is";
+                let b = ui.add_enabled_ui(world.is_some(), |ui| ui::icon_button(ui, icon::CROSSHAIR, tip));
+                if b.inner.clicked()
+                    && let Some(p) = world
+                {
+                    let m = world_to_map(p[0], p[1]);
+                    let around = Bounds { x0: m[0] - 60.0, y0: m[1] - 60.0, x1: m[0] + 60.0, y1: m[1] + 60.0 };
+                    pm.frame(rect, around, 1.0, 64.0);
+                }
+                let zoom = format!("{:.0}%", pm.camera.zoom * 100.0);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(zoom).monospace().size(theme::SIZE - 2.0).color(theme::SOFT))
+                    .on_hover_text("Scroll to zoom");
+                ui.add_space(4.0);
+            });
+        });
+    });
+    // Where the pointer is (or how to move about) in what the view's
+    // buttons leave.
+    let room = rect.right() - view.response.rect.right() - 2.0 * gap - 20.0;
+    if room > 120.0 {
+        let text = match pm.view.cursor {
+            Some(p) => {
+                let w = map_to_world(p);
+                let mut t = format!("map {}   world {:.0}, {:.0}", super::point_text(p), w[0], w[1]);
+                if let Some((row, col)) = tile_at(detail(Layer::Text), p[0], p[1]) {
+                    t.push_str(&format!("   tile {row}_{col}"));
+                }
+                egui::RichText::new(t).monospace().size(theme::SIZE - 2.0)
+            }
+            None => egui::RichText::new("Scroll to zoom, drag with the middle button or Space to pan, 0 for the whole map")
+                .size(theme::SIZE - 1.0),
+        };
+        let hint_area = area("pause-map-hint").pivot(egui::Align2::RIGHT_BOTTOM).interactable(false);
+        hint_area.fixed_pos(rect.right_bottom() + egui::vec2(-gap, -gap)).show(&ctx, |ui| {
+            ui::overlay().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Label::new(text.color(theme::SOFT)).truncate());
+            });
+        });
+    }
+}
+
+/// A thin line between groups of the rail's tools.
+fn rail_line(ui: &mut egui::Ui) {
+    ui.add_space(2.0);
+    let (line, _) = ui.allocate_exact_size(egui::vec2(34.0, 1.0), Sense::hover());
+    ui.painter().rect_filled(line.shrink2(egui::vec2(6.0, 0.0)), 0.0, theme::LINE);
+    ui.add_space(2.0);
 }
 
 pub fn set_tool(pm: &mut PauseMap, ed: &mut Editor, tool: Tool) {
@@ -631,38 +729,6 @@ fn pick_stamp(pm: &mut PauseMap, ed: &mut Editor, tools: &mut Tools) {
     }
 }
 
-fn status_bar(ui: &mut egui::Ui, pm: &PauseMap, ed: &Editor) {
-    let frame = egui::Frame::new().inner_margin(egui::Margin { left: 4, right: 4, top: 4, bottom: 0 });
-    egui::Panel::bottom(egui::Id::new("pause-map-status")).frame(frame).show_separator_line(false).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let weak = |t: String| egui::RichText::new(t).color(theme::WEAK);
-            match pm.view.cursor {
-                Some(p) => {
-                    let w = map_to_world(p);
-                    ui.label(weak(format!("map {}", super::point_text(p))));
-                    ui.label(weak(format!("world {:.0}, {:.0}", w[0], w[1])));
-                    if let Some((row, col)) = tile_at(detail(Layer::Text), p[0], p[1]) {
-                        ui.label(weak(format!("tile {row}_{col}")));
-                    }
-                }
-                None => {
-                    ui.label(weak(
-                        "Scroll to zoom, drag with the middle button or Space to pan, 0 for the whole map".into(),
-                    ));
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(weak(format!("{:.0}%", pm.camera.zoom * 100.0)));
-                let n = pm.objects(ed).iter().filter(|o| !o.is_group()).count();
-                ui.label(weak(count(n, "layer")));
-                if !pm.selection.is_empty() {
-                    ui.label(weak(format!("{} selected", pm.selection.len())));
-                }
-            });
-        });
-    });
-}
-
 fn canvas(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, gpu: &Gpu, tools: &mut Tools) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -720,6 +786,7 @@ fn canvas(ui: &mut egui::Ui, pm: &mut PauseMap, ed: &mut Editor, gpu: &Gpu, tool
     let paint = Paint { camera: pm.camera, show: pm.show, grid: pm.grid, theme, origin: rect.min };
     ui.painter_at(rect).add(gpu::callback(rect, paint));
     overlay(ui, pm, ed, rect, &objects);
+    overlays(ui, pm, ed, tools, rect);
     if pm.view.gesture.is_some() {
         ui.ctx().request_repaint();
     }

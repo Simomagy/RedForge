@@ -22,8 +22,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Split, Kind::CutOut, Kind::Add];
-
     pub fn name(self) -> &'static str {
         match self {
             Kind::Split => "Split",
@@ -58,7 +56,7 @@ impl Kind {
         }
     }
 
-    fn hint(self, corners: usize) -> &'static str {
+    pub fn hint(self, corners: usize) -> &'static str {
         match (self, corners) {
             (Kind::Split, 0) => "Click where the line starts",
             (Kind::Split, _) => "Click where it ends",

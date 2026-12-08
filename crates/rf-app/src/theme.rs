@@ -32,9 +32,62 @@ pub const ACCENT: Color32 = rgb(0xFF8A3D);
 /// Text and icons on the accent.
 pub const ON_ACCENT: Color32 = rgb(0x1A1A1A);
 
+/// Lines inside boxes: a popover's border, a menu's separators.
+pub const LINE: Color32 = rgb(0x3A3A3A);
+/// Text that is read but not the main thing: values shown read-only, secondary labels.
+pub const SOFT: Color32 = rgb(0xBDBDBD);
+/// The accent's tints: behind something that is on, the text on that, and
+/// small accent-coloured text on the panels.
+pub const ACCENT_SOFT: Color32 = rgb(0x3B2A1E);
+pub const ACCENT_TEXT: Color32 = rgb(0xFFC49A);
+pub const ACCENT_LIGHT: Color32 = rgb(0xFFB27A);
+/// A choice true for some of the selection and not for the rest.
+pub const MIXED_BG: Color32 = rgb(0x2B2824);
+pub const MIXED_LINE: Color32 = rgb(0x7A5A40);
+pub const MIXED_TEXT: Color32 = rgb(0xD9BFA6);
+/// A chip that is off.
+pub const CHIP_BG: Color32 = rgb(0x262626);
+pub const CHIP_LINE: Color32 = rgb(0x363636);
+pub const CHIP_TEXT: Color32 = rgb(0xB5B5B5);
+/// Messages: done, gone wrong.
+pub const OK: Color32 = rgb(0x74C76A);
+pub const BAD: Color32 = rgb(0xF0675C);
+pub const INFO_BG: Color32 = rgb(0x1C2733);
+pub const INFO_TEXT: Color32 = rgb(0xB9D4F0);
+pub const WARN_BG: Color32 = rgb(0x33281C);
+pub const WARN_TEXT: Color32 = rgb(0xF2C48D);
+/// The axes' colours, as the gizmo's.
+pub const AXIS_X: Color32 = rgb(0xF0675C);
+pub const AXIS_Y: Color32 = rgb(0x74C76A);
+pub const AXIS_Z: Color32 = rgb(0x5B9BFF);
+
 pub const SIZE: f32 = 14.0;
-pub const RADIUS: u8 = 8;
-pub const BIG_RADIUS: u8 = 12;
+
+/// Corners: three sizes and no others. Every control (button, field, chip,
+/// tag, switch, tool button, menu item, list row) is [`R_CONTROL`]; boxes
+/// (menus, popovers, cards, bars, toasts, banners) [`R_BOX`]; panels and
+/// windows [`R_PANEL`]; a piece inside a control (a segment, a switch's
+/// knob) [`R_INNER`].
+pub const R_CONTROL: u8 = 6;
+pub const R_BOX: u8 = 8;
+pub const R_PANEL: u8 = 12;
+pub const R_INNER: u8 = 4;
+/// The boxes' corners (was the widgets' too).
+pub const RADIUS: u8 = R_BOX;
+/// The panels' and windows' corners.
+pub const BIG_RADIUS: u8 = R_PANEL;
+
+/// Heights: fields and chips, buttons, bars (the tool options, the title).
+pub const H_FIELD: f32 = 26.0;
+pub const H_BUTTON: f32 = 28.0;
+pub const H_BAR: f32 = 40.0;
+
+/// Spacing steps.
+pub const SP_XS: f32 = 4.0;
+pub const SP_S: f32 = 6.0;
+pub const SP_M: f32 = 8.0;
+pub const SP_L: f32 = 12.0;
+
 /// Between the islands, and around them.
 pub const GAP: i8 = 8;
 
@@ -74,7 +127,7 @@ pub fn heading(size: f32) -> FontId {
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
-    let r = CornerRadius::same(RADIUS);
+    let r = CornerRadius::same(R_CONTROL);
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, FontId::proportional(SIZE - 2.0)),
@@ -86,7 +139,7 @@ pub fn apply(ctx: &egui::Context) {
         .into();
         s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         s.spacing.button_padding = Vec2::new(8.0, 4.0);
-        s.spacing.interact_size.y = SIZE + 12.0;
+        s.spacing.interact_size.y = H_FIELD;
         s.spacing.menu_margin = Margin::same(6);
         s.spacing.window_margin = Margin::same(12);
 
@@ -98,7 +151,7 @@ pub fn apply(ctx: &egui::Context) {
         v.window_fill = CARD;
         v.window_stroke = Stroke::new(1.0, BORDER);
         v.window_corner_radius = CornerRadius::same(BIG_RADIUS);
-        v.menu_corner_radius = CornerRadius::same(BIG_RADIUS);
+        v.menu_corner_radius = CornerRadius::same(R_BOX);
         v.window_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(140) };
         v.popup_shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(120) };
         v.extreme_bg_color = FIELD;
@@ -155,7 +208,7 @@ pub fn dock(style: &egui::Style) -> egui_dock::Style {
     s.tab.tab_body.inner_margin = Margin::same(10);
     s.tab.hline_below_active_tab_name = false;
     s.tab.spacing = 4.0;
-    let pill = CornerRadius::same(RADIUS);
+    let pill = CornerRadius::same(R_CONTROL);
     for t in [&mut s.tab.active, &mut s.tab.focused, &mut s.tab.active_with_kb_focus, &mut s.tab.focused_with_kb_focus]
     {
         t.bg_fill = WIDGET;
@@ -205,12 +258,13 @@ pub fn card(margin: i8) -> egui::Frame {
 pub fn primary(label: &str) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(label).font(strong(SIZE)).color(ON_ACCENT))
         .fill(ACCENT)
+        .corner_radius(CornerRadius::same(R_CONTROL))
         .min_size(Vec2::new(84.0, 30.0))
 }
 
 /// A dialog's other buttons, as tall as [`primary`].
 pub fn secondary(label: &str) -> egui::Button<'static> {
-    egui::Button::new(label.to_owned()).min_size(Vec2::new(84.0, 30.0))
+    egui::Button::new(label.to_owned()).corner_radius(CornerRadius::same(R_CONTROL)).min_size(Vec2::new(84.0, 30.0))
 }
 
 /// A toolbar button: an icon, in the accent when it's on.
@@ -218,27 +272,8 @@ pub fn tool(ui: &mut egui::Ui, on: bool, glyph: &str, tip: &str) -> Response {
     let colour = if on { ON_ACCENT } else { TEXT };
     let b = egui::Button::new(egui::RichText::new(glyph).size(SIZE + 1.0).color(colour))
         .fill(if on { ACCENT } else { Color32::TRANSPARENT })
-        .corner_radius(CornerRadius::same(RADIUS))
-        .min_size(Vec2::new(28.0, 26.0));
-    ui.add(b).on_hover_text(tip)
-}
-
-/// One of a row of choices that go together (the editor's modes): its icon
-/// and name, on the accent when it's the one.
-pub fn segment(ui: &mut egui::Ui, on: bool, glyph: &str, label: &str, tip: &str) -> Response {
-    let colour = if on { ON_ACCENT } else { TEXT };
-    let mut job = egui::text::LayoutJob::default();
-    let font = FontId::proportional(SIZE);
-    job.append(
-        glyph,
-        0.0,
-        egui::TextFormat { font_id: font.clone(), color: if on { ON_ACCENT } else { WEAK }, ..Default::default() },
-    );
-    job.append(label, 6.0, egui::TextFormat { font_id: strong(SIZE), color: colour, ..Default::default() });
-    let b = egui::Button::new(job)
-        .fill(if on { ACCENT } else { Color32::TRANSPARENT })
-        .corner_radius(CornerRadius::same(RADIUS))
-        .min_size(Vec2::new(0.0, 24.0));
+        .corner_radius(CornerRadius::same(R_CONTROL))
+        .min_size(Vec2::new(28.0, H_FIELD));
     ui.add(b).on_hover_text(tip)
 }
 
@@ -288,39 +323,6 @@ pub fn slider(
     resp
 }
 
-/// A group of toolbar controls, on a pill of its own.
-pub fn group<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    group_lit(ui, false, add)
-}
-
-/// A [`group`] on a toolbar that wraps: on the next row when it wouldn't fit
-/// in what's left of this one (as wide as it was last frame; egui can't wrap
-/// a frame it hasn't laid out). Outlined in the accent while `lit`: what the
-/// tool in use depends on.
-pub fn bar_group<R>(ui: &mut egui::Ui, key: &str, lit: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let id = ui.id().with(("bar-group", key));
-    if ui.data(|d| d.get_temp::<f32>(id)).is_some_and(|w| w > ui.available_size_before_wrap().x) {
-        ui.end_row();
-    }
-    let r = ui.scope(|ui| group_lit(ui, lit, add));
-    ui.data_mut(|d| d.insert_temp(id, r.response.rect.width()));
-    r.inner
-}
-
-fn group_lit<R>(ui: &mut egui::Ui, lit: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let stroke = if lit { egui::Stroke::new(1.0, ACCENT) } else { egui::Stroke::NONE };
-    egui::Frame::new()
-        .fill(CARD)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(RADIUS + 2))
-        .inner_margin(Margin::symmetric(4, 3))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal(add).inner
-        })
-        .inner
-}
-
 /// A list row: selectable, its icon and name, a dim note after; selected,
 /// a lighter grey with the accent's bar and icon.
 pub fn row(ui: &mut egui::Ui, selected: bool, glyph: &str, name: &str, note: &str) -> Response {
@@ -332,11 +334,11 @@ pub fn row_sensing(ui: &mut egui::Ui, sense: Sense, selected: bool, glyph: &str,
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), sense);
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS), WIDGET);
+        painter.rect_filled(rect, CornerRadius::same(R_CONTROL), WIDGET);
         let bar = egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
         painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
     } else if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS), HOVER.gamma_multiply(0.6));
+        painter.rect_filled(rect, CornerRadius::same(R_CONTROL), HOVER.gamma_multiply(0.6));
     }
     let font = FontId::proportional(SIZE);
     let (mut x, y) = (rect.min.x + 10.0, rect.center().y);
@@ -369,7 +371,7 @@ pub fn section(ui: &mut egui::Ui, open: bool, glyph: &str, name: &str, count: us
             ui.label(egui::RichText::new(name).font(strong(SIZE)).color(TEXT));
             egui::Frame::new()
                 .fill(WIDGET)
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(R_CONTROL))
                 .inner_margin(Margin::symmetric(6, 0))
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new(count.to_string()).small().color(WEAK));

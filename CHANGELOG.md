@@ -8,6 +8,65 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Changed
+- **A new interface.** Every panel has moved, into one layout that the Map
+  editor, the Pause map and Animation share:
+  - the title bar has the menus (File, Edit, Selection, View, Help), the
+    workspace switch in the middle, and Search (Ctrl+K), Undo, Redo, Save all
+    and Export at the right;
+  - **Project**, **Assets** (the old Objects) and **Game Files** are on the
+    left, the **Outliner** (the old Hierarchy) over the **Inspector** (the old
+    Properties) on the right. They're tabs of the dock, as before: drag one
+    anywhere, or right-click its tab for **Open in its own window**, a window
+    that can go to another screen (closing it docks the panel again). The bar
+    on the far left shows and hides them, and a right click there moves them
+    too. View › Reset layout puts them back;
+  - the status bar has what's selected, the layer and the tool, where new
+    things go, the snaps, Blender, the camera and the messages (the bell).
+- **Layers and tools.** The helper modes are now layers, as tabs over the map
+  (1 to 0: Objects, Lights, Navmesh, Collisions, Interiors…; those the map
+  has no room for are under More). Each layer's tools are on a rail over the map, and the tool's
+  options on a bar under the tabs. Go to, the hour and View are at the map's
+  bottom left, and what the tool does at its bottom right.
+- **The Inspector** has one shape for everything: a header with what's
+  selected, its actions (Look at, Place more, Drop, Edit in Blender, and the
+  layer's own), notices, a filter, then sections.
+  - Fields have readable names with the game's under them (Preferences ›
+    Editing chooses), a dot and a reset button when they differ from the
+    game's, and "—" where the selected objects differ.
+  - Position, rotation and scale sit side by side, or one under another
+    when the Inspector is too narrow for the numbers.
+  - Flags are chips in groups, and the fields rarely needed are under
+    **Advanced**, folded.
+- **Preferences** (File › Preferences…, Ctrl+,) has every setting in one
+  window, by category, with a search over them all. The toolbar's gear,
+  Project's More menu and Help's update checkbox are gone into it. The
+  settings file is the same one.
+- **Export settings** (File › Export settings…) has the resource's name,
+  folder, author, version and description, the interiors' ambient zone and
+  fog, and Export on save, with what the export will write. Project keeps a
+  card with the resource, Settings… and Export. Exporting before a resources
+  folder is chosen opens this window, which asks for it.
+- **Search** (Ctrl+K) finds commands, layers, places (`@`), coordinates
+  (`:`), Preferences and archetypes in Assets.
+- **The Pause map** has the same shape:
+  - its tools are on a rail;
+  - its layers (Labels, Roads and lines, Water, Relief and buildings, and the
+    tiles' seams) are tabs that show or hide them;
+  - the tool's options, Import and Export are on a bar;
+  - the drawing's layers are in the Outliner, and the selected one in the
+    Inspector.
+- **Animation**: the bones are listed in the Outliner and the selected bone
+  is in the Inspector (Gizmo, Location, Rotation, Active keyframe). Turn and
+  Reach are on a rail over the ped, and the title bar's Undo and Redo work on
+  the animation in its workspace.
+- The viewers (models, textures, clips, text, hex) have the same bars and
+  lists. Every control, box and panel has one corner radius per kind.
+
+### Fixed
+- Ctrl+Z in the animation editor undid the map's last change, not the
+  animation's.
+
 ## [2.10.4] - 2026-12-06
 
 ### Added

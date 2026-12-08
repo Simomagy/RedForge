@@ -1,6 +1,7 @@
-//! What's kept between runs: the panes' layout (in eframe's storage, with
-//! the window's size), and in the settings the world map's camera, hour,
-//! weather, speed and statistics, and the tools' mode, snaps and axes.
+//! What's kept between runs: the layout (in eframe's storage, with the
+//! window's size), and in the settings the world map's camera, hour,
+//! weather, speed and statistics, and the tools' mode, snaps and axes (the
+//! panels' windows are kept by `app/shell.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -8,17 +9,82 @@ use egui_dock::DockState;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::app::Tab;
+use crate::app::{Panel, Tab};
 use crate::map::MapState;
 use crate::map::helpers::Mode;
 use crate::map::tools::Tools;
 use crate::settings::Settings;
 
-/// The layout's key in eframe's storage.
-pub const DOCK: &str = "dock";
+/// The layout's key in eframe's storage: the documents and the panels.
+pub const LAYOUT: &str = "layout";
 
-/// A tab as kept: the panes, the world map, and the welcome page in place
-/// of the other documents.
+/// The documents alone, kept while the panels were around the dock: only
+/// read, when there's no layout yet.
+pub const DOCUMENTS: &str = "documents";
+
+/// The layout of 2.10 and before: only whether the world map was open is
+/// read from it.
+pub const OLD_DOCK: &str = "dock";
+
+/// A tab as kept: the panels, the world map and the pause map, and the
+/// welcome page in place of the other documents.
+#[derive(Serialize, Deserialize)]
+pub enum Kept {
+    Welcome,
+    World,
+    PauseMap,
+    Panel(Panel),
+}
+
+pub fn kept_layout(dock: &DockState<Tab>) -> DockState<Kept> {
+    dock.map_tabs(|t| match t {
+        Tab::Map(v) if v.is_world() => Kept::World,
+        Tab::PauseMap => Kept::PauseMap,
+        Tab::Panel(p) => Kept::Panel(*p),
+        _ => Kept::Welcome,
+    })
+}
+
+/// The layout kept, with one welcome page where the other documents were,
+/// and whether the world map was open; `None` when there's nothing to
+/// restore.
+pub fn restore_layout(saved: &DockState<Kept>) -> Option<(DockState<Tab>, bool)> {
+    let world = saved.iter_all_tabs().any(|(_, t)| matches!(t, Kept::World));
+    let mut dock = saved.map_tabs(|t| match t {
+        Kept::Welcome | Kept::World => Tab::Welcome,
+        Kept::PauseMap => Tab::PauseMap,
+        Kept::Panel(p) => Tab::Panel(*p),
+    });
+    let mut first = true;
+    dock.retain_tabs(|t| !matches!(t, Tab::Welcome) || std::mem::take(&mut first));
+    // A document's place, or the panels would fill the window.
+    let documents = dock.iter_all_tabs().any(|(p, t)| p.surface.is_main() && !matches!(t, Tab::Panel(_)));
+    documents.then_some((dock, world))
+}
+
+/// A document as kept while the panels were around the dock.
+#[derive(Serialize, Deserialize)]
+pub enum SavedDoc {
+    Welcome,
+    World,
+    PauseMap,
+}
+
+/// The documents kept while the panels were around the dock, with one
+/// welcome page where the others were, and whether the world map was open.
+pub fn restore_documents(saved: &DockState<SavedDoc>) -> Option<(DockState<Tab>, bool)> {
+    let world = saved.iter_all_tabs().any(|(_, t)| matches!(t, SavedDoc::World));
+    let mut dock = saved.map_tabs(|t| match t {
+        SavedDoc::Welcome | SavedDoc::World => Tab::Welcome,
+        SavedDoc::PauseMap => Tab::PauseMap,
+    });
+    let mut first = true;
+    dock.retain_tabs(|t| !matches!(t, Tab::Welcome) || std::mem::take(&mut first));
+    let any = dock.iter_all_tabs().next().is_some();
+    any.then_some((dock, world))
+}
+
+/// A tab of the layout before the panels left the dock.
 #[derive(Serialize, Deserialize)]
 pub enum SavedTab {
     Welcome,
@@ -32,38 +98,9 @@ pub enum SavedTab {
     MapLayers,
 }
 
-pub fn saved_dock(dock: &DockState<Tab>) -> DockState<SavedTab> {
-    dock.map_tabs(|t| match t {
-        Tab::Map(v) if v.is_world() => SavedTab::World,
-        Tab::Properties => SavedTab::Properties,
-        Tab::Project => SavedTab::Project,
-        Tab::Hierarchy => SavedTab::Hierarchy,
-        Tab::GameFiles => SavedTab::GameFiles,
-        Tab::Objects => SavedTab::Objects,
-        Tab::PauseMap => SavedTab::PauseMap,
-        Tab::MapLayers => SavedTab::MapLayers,
-        _ => SavedTab::Welcome,
-    })
-}
-
-/// The layout kept, with one welcome page where the documents were, and
-/// whether the world map was open; `None` when there's no place for
-/// documents in it.
-pub fn restore_dock(saved: &DockState<SavedTab>) -> Option<(DockState<Tab>, bool)> {
-    let world = saved.iter_all_tabs().any(|(_, t)| matches!(t, SavedTab::World));
-    let mut dock = saved.map_tabs(|t| match t {
-        SavedTab::Welcome | SavedTab::World => Tab::Welcome,
-        SavedTab::Properties => Tab::Properties,
-        SavedTab::Project => Tab::Project,
-        SavedTab::Hierarchy => Tab::Hierarchy,
-        SavedTab::GameFiles => Tab::GameFiles,
-        SavedTab::Objects => Tab::Objects,
-        SavedTab::PauseMap => Tab::PauseMap,
-        SavedTab::MapLayers => Tab::MapLayers,
-    });
-    let mut first = true;
-    dock.retain_tabs(|t| !matches!(t, Tab::Welcome) || std::mem::take(&mut first));
-    (!first).then_some((dock, world))
+/// Whether the world map was open in the layout before.
+pub fn old_world(saved: &DockState<SavedTab>) -> bool {
+    saved.iter_all_tabs().any(|(_, t)| matches!(t, SavedTab::World))
 }
 
 const CAMERA: &str = "Map.Camera";

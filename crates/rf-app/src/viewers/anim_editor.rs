@@ -15,8 +15,9 @@
 //! bone's keys at the frame, Alt+G and Alt+R put its location and rotation
 //! back at rest. In the view G moves the selected bone and R turns it,
 //! following the mouse until a click (X, Y, Z keep to an axis; right click or
-//! Esc puts it back). There's no scale: the game takes none from a clip. The panel on the right has the bone's numbers (a field is
-//! green when animated, yellow on a key, orange changed and not keyed) and
+//! Esc puts it back). There's no scale: the game takes none from a clip. The bones are listed in
+//! the Outliner, and the Inspector has the selected bone's numbers (a field
+//! is green when animated, yellow on a key, orange changed and not keyed) and
 //! the active keyframe's. The Dope Sheet and the Graph Editor are below
 //! ([`super::anim_sheet`]). Space plays, the arrows step a frame (left,
 //! right) or go to the keys before and after (down, up).
@@ -50,6 +51,7 @@ use super::anim_sheet::{History, Mode, Sheet, unit};
 use super::{Gpu, Job, status_ui};
 use crate::game::Game;
 use crate::theme::{self, icon};
+use crate::ui::{self, Prop};
 
 /// The file an animation's keys are saved in.
 pub const EXTENSION: &str = "rfanim.json";
@@ -146,6 +148,8 @@ pub struct AnimEditor {
     view: ViewSettings,
     targets: Option<RenderTargets>,
     texture_id: Option<egui::TextureId>,
+    /// Where the view was last frame, for the overlays over it.
+    view_rect: Rect,
 }
 
 fn rows(m: Mat4) -> mint::RowMatrix4<f64> {
@@ -184,6 +188,36 @@ struct Modal {
 const ANIMATED: Color32 = Color32::from_rgb(58, 104, 58);
 const KEYED: Color32 = Color32::from_rgb(140, 122, 28);
 const CHANGED: Color32 = Color32::from_rgb(160, 88, 28);
+
+/// The axes' letters' colours.
+const AXES: [Color32; 3] = [theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z];
+
+/// A dim line of help.
+fn note(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(theme::SIZE - 1.0).color(theme::WEAK)).wrap());
+}
+
+/// What the fields' colours say.
+fn legend(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SP_XS;
+        for (colour, what) in [(ANIMATED, "animated"), (KEYED, "on a key"), (CHANGED, "changed, not keyed")] {
+            ui::dot(ui, colour);
+            ui.label(egui::RichText::new(what).size(theme::SIZE - 2.0).color(theme::WEAK));
+            ui.add_space(theme::SP_S);
+        }
+    });
+}
+
+/// A button of a bar that stays down while it's on (Auto Key, Play).
+fn toggle(ui: &mut egui::Ui, on: bool, glyph: &str, tip: &str) -> egui::Response {
+    let colour = if on { theme::ON_ACCENT } else { theme::TEXT };
+    let b = egui::Button::new(egui::RichText::new(glyph).color(colour))
+        .fill(if on { theme::ACCENT } else { theme::WIDGET })
+        .corner_radius(ui::radius(theme::R_CONTROL))
+        .min_size(egui::vec2(theme::H_FIELD, theme::H_FIELD));
+    ui.add(b).on_hover_text(tip)
+}
 
 impl AnimEditor {
     /// A new animation: two seconds, no keys.
@@ -264,6 +298,7 @@ impl AnimEditor {
             view: ViewSettings::default(),
             targets: None,
             texture_id: None,
+            view_rect: Rect::NOTHING,
         }
     }
 
@@ -294,12 +329,20 @@ impl AnimEditor {
         self.history.step(&self.source);
     }
 
-    fn undo(&mut self) {
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo(&mut self) {
         self.history.undo(&mut self.source);
         self.loose.clear();
     }
 
-    fn redo(&mut self) {
+    pub fn redo(&mut self) {
         self.history.redo(&mut self.source);
         self.loose.clear();
     }
@@ -605,10 +648,12 @@ impl AnimEditor {
         self.last_frame = Some(now);
         self.frame = self.frame.clamp(0.0, last);
 
+        // A field of the Inspector let go: the next change is another step.
+        if !ui.input(|i| i.pointer.any_down()) && !ui.ctx().egui_wants_keyboard_input() {
+            self.editing = false;
+        }
         self.bar_ui(ui, &peds);
         self.timeline_ui(ui);
-        self.bones_ui(ui);
-        self.item_ui(ui);
         self.pose();
         // `REDFORGE_ANIM_KEY_BASE=<file>`: once the ped stands in the base pose,
         // keys it and saves the animation there (for testing).
@@ -633,36 +678,83 @@ impl AnimEditor {
             }
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewport_ui(ui, gpu));
+        self.overlays(ui);
         if self.playing || self.ped_job.is_some() {
             ui.ctx().request_repaint();
         }
     }
 
-    /// Playing, the frame, the names, the ped, and the file.
+    /// The bars over the view: the names and saving; then the ped, the base
+    /// pose and what was last done.
     fn bar_ui(&mut self, ui: &mut egui::Ui, peds: &Arc<Peds>) {
         let mut pick_ped = None;
-        egui::Panel::top(egui::Id::new(("anim-edit-bar", &self.path))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo")).clicked() {
-                    self.undo();
-                }
-                if ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo")).clicked() {
-                    self.redo();
-                }
-                ui.separator();
-                ui.label("Ped");
-                let current = self
-                    .ped_job
-                    .as_ref()
-                    .map(|(n, _)| n.as_str())
-                    .or(self.ped.as_ref().map(|p| p.name.as_str()))
-                    .unwrap_or("")
-                    .to_owned();
-                egui::ComboBox::from_id_salt(("anim-edit-ped", &self.path))
-                    .width(200.0)
-                    .selected_text(&current)
-                    .show_ui(ui, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.ped_filter).hint_text("Filter"));
+        let ctx = ui.ctx().clone();
+        let frame = egui::Frame::new().inner_margin(egui::Margin { bottom: theme::GAP, ..Default::default() });
+        let panel = egui::Panel::top(egui::Id::new(("anim-edit-bar", &self.path))).frame(frame);
+        panel.show_separator_line(false).show(ui, |ui| {
+            ui::bar().show(ui, |ui| {
+                let size = egui::vec2(ui.available_width(), theme::H_FIELD + 4.0);
+                ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.set_min_size(size);
+                    ui.spacing_mut().item_spacing.x = theme::SP_S;
+                    let tip = "The ycd the game plays, named after the dictionary, for a resource's stream folder";
+                    if ui::primary(ui, icon::EXPORT, "Export ycd").on_hover_text(tip).clicked() {
+                        self.export();
+                    }
+                    if ui::bar_button(ui, "", "Save as…").clicked() {
+                        self.save(true);
+                    }
+                    let tip = "Its keys, as a .rfanim.json to open again";
+                    if ui::bar_button(ui, icon::FLOPPY_DISK, "Save").on_hover_text(tip).clicked() {
+                        self.save(false);
+                    }
+                    if self.in_project == Some(false) {
+                        let tip = match self.file {
+                            Some(_) => "The project's RedM export then bakes it into the resource's stream folder",
+                            None => "Save it first",
+                        };
+                        let add =
+                            ui.add_enabled_ui(self.file.is_some(), |ui| ui::bar_button(ui, icon::PLUS, "Add to project"));
+                        if add.inner.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                            self.add_to_project = true;
+                        }
+                    }
+                    ui::divider(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let tip = "The clip dictionary's name: the ycd's, and what the game's scripts ask for";
+                        ui::caption(ui, "Dictionary").on_hover_text(tip);
+                        let mut name = self.source.dictionary.clone();
+                        let size = egui::vec2(ui.available_width().clamp(80.0, 160.0), theme::H_FIELD);
+                        if ui.allocate_ui(size, |ui| ui::text(ui, &mut name, "my@animation")).inner.changed() {
+                            self.step();
+                            self.source.dictionary = name;
+                        }
+                        ui::caption(ui, "Clip").on_hover_text("The clip's name in the dictionary");
+                        let mut name = self.source.clip.clone();
+                        let size = egui::vec2(ui.available_width().clamp(60.0, 120.0), theme::H_FIELD);
+                        if ui.allocate_ui(size, |ui| ui::text(ui, &mut name, "clip")).inner.changed() {
+                            self.step();
+                            self.source.clip = name;
+                        }
+                    });
+                });
+            });
+            ui.add_space(theme::SP_S);
+            ui::bar().show(ui, |ui| {
+                let size = egui::vec2(ui.available_width(), theme::H_FIELD + 4.0);
+                ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_size(size);
+                    ui.spacing_mut().item_spacing.x = theme::SP_S;
+                    ui::caption(ui, "Ped").on_hover_text("Who's posed: any of the game's peds with the same skeleton");
+                    let current = self
+                        .ped_job
+                        .as_ref()
+                        .map(|(n, _)| n.as_str())
+                        .or(self.ped.as_ref().map(|p| p.name.as_str()))
+                        .unwrap_or("")
+                        .to_owned();
+                    ui::combo_sized(ui, ("anim-edit-ped", &self.path), current.as_str(), 140.0, |ui| {
+                        ui::search(ui, &mut self.ped_filter, "Filter");
                         let f = self.ped_filter.to_lowercase();
                         let names: Vec<&String> = peds.names().iter().filter(|n| n.contains(&f)).collect();
                         let row = ui.spacing().interact_size.y;
@@ -674,61 +766,30 @@ impl AnimEditor {
                             }
                         });
                     });
-                if self.ped_job.is_some() {
-                    ui.spinner();
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Dictionary");
-                let mut name = self.source.dictionary.clone();
-                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0)).changed() {
-                    self.step();
-                    self.source.dictionary = name;
-                }
-                ui.label("Clip");
-                let mut name = self.source.clip.clone();
-                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0)).changed() {
-                    self.step();
-                    self.source.clip = name;
-                }
-                ui.separator();
-                if ui.button("Save").clicked() {
-                    self.save(false);
-                }
-                if ui.button("Save as…").clicked() {
-                    self.save(true);
-                }
-                let tip = "The ycd the game plays, named after the dictionary, for a resource's stream folder";
-                if ui.add(theme::primary("Export ycd")).on_hover_text(tip).clicked() {
-                    self.export();
-                }
-                if self.in_project == Some(false) {
-                    let tip = match self.file {
-                        Some(_) => "The project's RedM export then bakes it into the resource's stream folder",
-                        None => "Save it first",
+                    if self.ped_job.is_some() {
+                        ui.spinner();
+                    }
+                    ui::divider(ui);
+                    self.base_ui(ui, &ctx);
+                    // What's wrong with it comes before what was last done.
+                    let (text, colour) = match self.source.check() {
+                        Err(e)
+                            if self.source.bones.iter().any(BoneKeys::is_keyed)
+                                || !matches!(e, rf_editor::anim::AnimError::Empty) =>
+                        {
+                            (e.to_string(), theme::BAD)
+                        }
+                        _ if self.failed => (self.status.clone(), theme::BAD),
+                        _ => (self.status.clone(), theme::WEAK),
                     };
-                    let add = ui.add_enabled(self.file.is_some(), egui::Button::new("Add to project"));
-                    if add.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
-                        self.add_to_project = true;
+                    if !text.is_empty() {
+                        ui::divider(ui);
+                        let label = egui::Label::new(egui::RichText::new(&text).color(colour)).truncate();
+                        ui.add(label).on_hover_text(text);
                     }
-                }
-                ui.separator();
-                // What's wrong with it comes before what was last done.
-                match self.source.check() {
-                    Err(e) if self.source.bones.iter().any(BoneKeys::is_keyed) || !matches!(e, rf_editor::anim::AnimError::Empty) => {
-                        ui.colored_label(ui.visuals().error_fg_color, e.to_string());
-                    }
-                    _ if self.failed => {
-                        ui.colored_label(ui.visuals().error_fg_color, &self.status);
-                    }
-                    _ => {
-                        ui.label(egui::RichText::new(&self.status).weak());
-                    }
-                }
+                });
             });
         });
-        let ctx = ui.ctx().clone();
-        egui::Panel::top(egui::Id::new(("anim-edit-base", &self.path))).show(ui, |ui| self.base_ui(ui, &ctx));
         if let Some(name) = pick_ped
             && self.ped_job.as_ref().is_none_or(|(n, _)| *n != name)
             && self.ped.as_ref().is_none_or(|p| p.name != name)
@@ -740,88 +801,88 @@ impl AnimEditor {
     /// The base pose: a game clip to stand the ped in, the moment of it, and
     /// keying it.
     fn base_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.label("Base pose").on_hover_text(
-                "What the ped is doing under the animation: a moment of one of the game's clips. \
-                 Only for looking, as the game leaves the bones without keys as the ped has them.",
-            );
-            let current = self.source.base.as_ref().map(|b| b.file.rsplit('/').next().unwrap_or(&b.file).to_owned());
-            let mut pick = None;
-            ui.menu_button(current.as_deref().unwrap_or("Rest pose"), |ui| {
-                ui.set_min_width(380.0);
-                let field =
-                    egui::TextEdit::singleline(&mut self.base_search).hint_text("Search the game's clip dictionaries");
-                ui.add(field.desired_width(f32::INFINITY)).request_focus();
-                let game = &self.game;
-                let all = self.ycds.get_or_insert_with(|| {
-                    game.paths.iter().filter(|(p, _)| p.ends_with(".ycd")).map(|(p, f)| (p.clone(), *f)).collect()
-                });
-                let words: Vec<String> =
-                    self.base_search.to_lowercase().split_whitespace().map(str::to_owned).collect();
-                if words.is_empty() {
-                    ui.label(egui::RichText::new("idle, walk, sit… (several words narrow it down)").weak());
-                    return;
-                }
-                let found: Vec<&(String, FileRef)> =
-                    all.iter().filter(|(p, _)| words.iter().all(|w| p.contains(w.as_str()))).take(300).collect();
-                let row = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, row, found.len(), |ui, range| {
-                    for (path, _) in &found[range] {
-                        let name = path.rsplit('/').next().unwrap_or(path);
-                        if ui.selectable_label(false, name).on_hover_text(path).clicked() {
-                            pick = Some(path.clone());
-                        }
+        let tip = "What the ped is doing under the animation: a moment of one of the game's clips. Only for \
+                   looking, as the game leaves the bones without keys as the ped has them";
+        ui::caption(ui, "Base pose").on_hover_text(tip);
+        let current = self.source.base.as_ref().map(|b| b.file.rsplit('/').next().unwrap_or(&b.file).to_owned());
+        let shown = format!("{}  {}", current.as_deref().unwrap_or("Rest pose"), icon::CARET_DOWN);
+        let button = ui::bar_button(ui, "", &shown).on_hover_text("One of the game's clip dictionaries");
+        let mut pick = None;
+        let popup = egui::Popup::from_toggle_button_response(&button)
+            .frame(ui::popover())
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        popup.show(|ui| {
+            ui.set_width(380.0);
+            ui::search(ui, &mut self.base_search, "Search the game's clip dictionaries").request_focus();
+            let game = &self.game;
+            let all = self.ycds.get_or_insert_with(|| {
+                game.paths.iter().filter(|(p, _)| p.ends_with(".ycd")).map(|(p, f)| (p.clone(), *f)).collect()
+            });
+            let words: Vec<String> = self.base_search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            if words.is_empty() {
+                ui::caption(ui, "idle, walk, sit… (several words narrow it down)");
+                return;
+            }
+            let found: Vec<&(String, FileRef)> =
+                all.iter().filter(|(p, _)| words.iter().all(|w| p.contains(w.as_str()))).take(300).collect();
+            let row = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, row, found.len(), |ui, range| {
+                for (path, _) in &found[range] {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    if ui.selectable_label(false, name).on_hover_text(path).clicked() {
+                        pick = Some(path.clone());
                     }
-                });
-                if found.is_empty() {
-                    ui.label(egui::RichText::new("No clip dictionary has that in its name.").weak());
                 }
             });
-            if let Some(file) = pick {
-                self.step();
-                self.base = None;
-                self.base_job = Some((file.clone(), read_base(ctx, &self.game, file.clone())));
-                self.source.base = Some(BasePose { file, ..Default::default() });
+            if found.is_empty() {
+                ui::caption(ui, "No clip dictionary has that in its name.");
+            }
+            if pick.is_some() {
                 ui.close();
             }
-            if self.base_job.is_some() {
-                ui.spinner();
-            }
-            let Some(pose) = self.source.base.clone() else { return };
-            let Some(base) = &self.base else { return };
-            let mut chosen = pose.clone();
-            egui::ComboBox::from_id_salt(("anim-edit-base-clip", &self.path))
-                .width(200.0)
-                .selected_text(&chosen.clip)
-                .show_ui(ui, |ui| {
-                    for (name, _) in &base.clips {
-                        if ui.selectable_label(*name == chosen.clip, name).clicked() {
-                            chosen.clip = name.clone();
-                            chosen.time = 0.0;
-                        }
-                    }
-                });
-            let duration = base.clip(&chosen.clip).map_or(0.0, |c| c.duration());
-            ui.add(egui::DragValue::new(&mut chosen.time).range(0.0..=duration).speed(0.01).prefix("at ").suffix(" s"));
-            let keyable = base.clip(&chosen.clip).is_some() && self.ped.is_some();
-            let tip = "A key at this frame for every bone the clip moves, as they are now: \
-                       the pose is then part of the animation";
-            let key = ui.add_enabled(keyable, egui::Button::new("Key this pose")).on_hover_text(tip).clicked();
-            let clear = ui.button("Rest pose").on_hover_text("Back to the skeleton's rest pose").clicked();
-            if chosen != pose {
-                self.step();
-                self.source.base = Some(chosen);
-            }
-            if key {
-                self.key_base();
-            }
-            if clear {
-                self.step();
-                self.source.base = None;
-                self.base = None;
-                self.base_job = None;
+        });
+        if let Some(file) = pick {
+            self.step();
+            self.base = None;
+            self.base_job = Some((file.clone(), read_base(ctx, &self.game, file.clone())));
+            self.source.base = Some(BasePose { file, ..Default::default() });
+        }
+        if self.base_job.is_some() {
+            ui.spinner();
+        }
+        let Some(pose) = self.source.base.clone() else { return };
+        let Some(base) = &self.base else { return };
+        let mut chosen = pose.clone();
+        let shown = chosen.clip.clone();
+        ui::combo_sized(ui, ("anim-edit-base-clip", &self.path), shown, 130.0, |ui| {
+            for (name, _) in &base.clips {
+                if ui.selectable_label(*name == chosen.clip, name).clicked() {
+                    chosen.clip = name.clone();
+                    chosen.time = 0.0;
+                }
             }
         });
+        let duration = base.clip(&chosen.clip).map_or(0.0, |c| c.duration());
+        ui::bar_number(ui, "at", &mut chosen.time, 0.0..=duration, "s", "Seconds into the clip");
+        let keyable = base.clip(&chosen.clip).is_some() && self.ped.is_some();
+        let tip = "A key at this frame for every bone the clip moves, as they are now: the pose is then part of \
+                   the animation";
+        let key = ui.add_enabled_ui(keyable, |ui| ui::bar_button(ui, icon::DIAMOND, "Key this pose")).inner;
+        let key = key.on_hover_text(tip).clicked();
+        let clear = ui::bar_button(ui, icon::X, "").on_hover_text("Back to the skeleton's rest pose").clicked();
+        if chosen != pose {
+            self.step();
+            self.source.base = Some(chosen);
+        }
+        if key {
+            self.key_base();
+        }
+        if clear {
+            self.step();
+            self.source.base = None;
+            self.base = None;
+            self.base_job = None;
+        }
     }
 
     /// A key at the frame shown for every bone the base pose's clip moves, as
@@ -869,8 +930,9 @@ impl AnimEditor {
         self.say(format!("Keyed {count} bones at frame {frame}"));
     }
 
-    /// The selected bone and its keys, the bones with keys, and every bone by name.
-    fn bones_ui(&mut self, ui: &mut egui::Ui) {
+    /// The Outliner's side of the Animation workspace: the bones with keys,
+    /// then every bone by name (the main ones, unless Every joint).
+    pub fn bones_ui(&mut self, ui: &mut egui::Ui) {
         // (tag, name) of the ped's bones.
         let all: Vec<(u16, String)> = self
             .ped
@@ -887,70 +949,49 @@ impl AnimEditor {
                 })
                 .unwrap_or_else(|| format!("bone {tag}"))
         };
-        egui::Panel::left(egui::Id::new(("anim-edit-bones", &self.path))).default_size(250.0).show(ui, |ui| {
-            match self.selected {
-                Some(tag) => {
-                    let name = name_of(tag, &self.source);
-                    ui.label(egui::RichText::new(&name).font(theme::strong(theme::SIZE)));
-                    let can_reach = self.limb().is_some();
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(!self.reach, "Turn").on_hover_text("Turn the bone").clicked() {
-                            self.reach = false;
-                        }
-                        let tip = "Move the bone, the two above it following: a hand pulls its arm, a foot its leg";
-                        let reach = ui.add_enabled(can_reach, egui::Button::selectable(self.reach, "Reach"));
-                        if reach.on_hover_text(tip).clicked() {
-                            self.reach = true;
-                        }
-                    });
-                    if self.reach && can_reach {
-                        let tip = "The bone stays turned as it is while its limb moves: a hand keeps facing the \
-                                   same way. Off, it turns with the bone above it";
-                        ui.checkbox(&mut self.keep_turn, "Keep its turn").on_hover_text(tip);
-                    }
-                }
-                None => {
-                    ui.label(egui::RichText::new("Click a joint on the ped, or a bone here, to pose it.").weak());
-                }
-            }
-            ui.separator();
-            let keyed: Vec<(u16, usize)> =
-                self.source.bones.iter().filter(|b| b.is_keyed()).map(|b| (b.bone, b.key_frames().len())).collect();
-            ui.label(egui::RichText::new(format!("Bones with keys ({})", keyed.len())).weak());
-            let mut pick = None;
-            // A few rows' worth: a whole body's keyed bones don't push the search below out of sight.
-            let most = (ui.available_height() * 0.35).max(90.0);
-            egui::ScrollArea::vertical().id_salt("keyed-bones").max_height(most).show(ui, |ui| {
-                for (tag, count) in keyed {
-                    let note = if count == 1 { "1 key".to_owned() } else { format!("{count} keys") };
-                    let row = theme::row(ui, self.selected == Some(tag), icon::BONE, &name_of(tag, &self.source), &note);
-                    if row.clicked() {
-                        pick = Some(tag);
-                    }
-                }
-            });
-            ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut self.bone_filter).hint_text("Search bones"));
-            ui.checkbox(&mut self.all_bones, "Show every joint").on_hover_text("Not only the main bones (SKEL_)");
-            let f = self.bone_filter.to_lowercase();
-            let shown: Vec<&(u16, String)> = all
-                .iter()
-                .filter(|(_, n)| (self.all_bones || !f.is_empty() || main_bone(n)) && n.to_lowercase().contains(&f))
-                .collect();
-            let row = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row, shown.len(), |ui, range| {
-                for (tag, name) in &shown[range] {
-                    if ui.selectable_label(self.selected == Some(*tag), name).clicked() {
+        ui::search(ui, &mut self.bone_filter, "Search bones");
+        ui.add_space(theme::SP_XS);
+        ui::switch_label(ui, &mut self.all_bones, "Every joint").on_hover_text("Not only the main bones (SKEL_)");
+        ui.add_space(theme::SP_XS);
+        let f = self.bone_filter.to_lowercase();
+        let keyed: Vec<(u16, String, usize)> = self
+            .source
+            .bones
+            .iter()
+            .filter(|b| b.is_keyed())
+            .map(|b| (b.bone, name_of(b.bone, &self.source), b.key_frames().len()))
+            .filter(|(_, n, _)| n.to_lowercase().contains(&f))
+            .collect();
+        let shown: Vec<&(u16, String)> = all
+            .iter()
+            .filter(|(_, n)| (self.all_bones || !f.is_empty() || main_bone(n)) && n.to_lowercase().contains(&f))
+            .collect();
+        let mut pick = None;
+        egui::ScrollArea::vertical().id_salt(("anim-bones", &self.path)).auto_shrink(false).show(ui, |ui| {
+            if !keyed.is_empty() {
+                ui::caption(ui, &format!("With keys · {}", keyed.len()));
+                for (tag, name, count) in &keyed {
+                    let note = if *count == 1 { "1 key".to_owned() } else { format!("{count} keys") };
+                    if ui::list_row(ui, self.selected == Some(*tag), icon::BONE, name, &note).clicked() {
                         pick = Some(*tag);
                     }
                 }
-            });
-            if pick.is_some() {
-                self.selected = pick;
+                ui.add_space(theme::SP_S);
+            }
+            ui::caption(ui, &format!("Bones · {}", shown.len()));
+            if self.ped.is_none() {
+                ui::caption(ui, "The ped is loading.");
+            }
+            for (tag, name) in shown {
+                if ui::list_row(ui, self.selected == Some(*tag), "", name, "").clicked() {
+                    pick = Some(*tag);
+                }
             }
         });
+        if pick.is_some() {
+            self.selected = pick;
+        }
     }
-
 
     /// The files before F-curves had the bones as the game has them, not from
     /// a rest pose: stood on the ped's, their curves are what Blender's would be.
@@ -1044,54 +1085,65 @@ impl AnimEditor {
         }
     }
 
-    /// The timeline's header (the editor shown, Auto Key, playing, the frame
-    /// and the last one) over the Dope Sheet or the Graph Editor.
+    /// The timeline's bar (the editor shown, Auto Key, playing, the frame and
+    /// the last one) over the Dope Sheet or the Graph Editor.
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
         let id = egui::Id::new(("anim-edit-time", &self.path));
-        egui::Panel::bottom(id).resizable(true).default_size(240.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.sheet.mode, Mode::DopeSheet, "Dope Sheet");
-                ui.selectable_value(&mut self.sheet.mode, Mode::Graph, "Graph Editor");
-                ui.separator();
-                let tip = "Only the selected bone's keys";
-                ui.toggle_value(&mut self.sheet.only_selected, "Only Show Selected").on_hover_text(tip);
-                ui.separator();
-                let tip = "Auto Key: a change keys the frame shown. Off, a change is only shown until the \
-                           frame changes, unless I keys it";
-                if theme::tool(ui, self.auto_key, icon::RECORD, tip).clicked() {
-                    self.auto_key = !self.auto_key;
-                }
-                let last = f32::from(self.source.frames.saturating_sub(1));
-                if theme::tool(ui, false, icon::SKIP_BACK, "To the first frame (Shift+Left)").clicked() {
-                    (self.playing, self.frame) = (false, 0.0);
-                }
-                if theme::tool(ui, false, icon::CARET_DOUBLE_LEFT, "To the key before (Down)").clicked() {
-                    self.jump(false);
-                }
-                let play = if self.playing { icon::PAUSE } else { icon::PLAY };
-                if theme::tool(ui, self.playing, play, "Play (Space)").clicked() {
-                    self.playing = !self.playing;
-                }
-                if theme::tool(ui, false, icon::CARET_DOUBLE_RIGHT, "To the key after (Up)").clicked() {
-                    self.jump(true);
-                }
-                if theme::tool(ui, false, icon::SKIP_FORWARD, "To the last frame (Shift+Right)").clicked() {
-                    (self.playing, self.frame) = (false, last);
-                }
-                ui.separator();
-                let mut f = self.at();
-                if ui.add(egui::DragValue::new(&mut f).range(0.0..=last).speed(0.2).max_decimals(0)).on_hover_text("The frame shown").changed() {
-                    (self.playing, self.frame) = (false, f.round());
-                }
-                ui.label(egui::RichText::new("Start 0").weak()).on_hover_text("The game's animations start at frame 0");
-                let mut end = self.source.frames.saturating_sub(1);
-                let field = egui::DragValue::new(&mut end).range(1..=MAX_FRAMES - 1).prefix("End ");
-                if ui.add(field).on_hover_text("The last frame played: 30 frames a second").changed() {
-                    self.begin_edit();
-                    self.source.frames = end + 1;
-                }
-                ui.label(egui::RichText::new(format!("{:.2} s of {:.2}", self.frame / FPS, last / FPS)).weak());
+        let frame = egui::Frame::new().inner_margin(egui::Margin { top: theme::GAP, ..Default::default() });
+        let panel = egui::Panel::bottom(id).resizable(true).default_size(260.0).frame(frame);
+        panel.show_separator_line(false).show(ui, |ui| {
+            ui::bar().show(ui, |ui| {
+                let size = egui::vec2(ui.available_width(), theme::H_FIELD + 4.0);
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    ui.set_min_size(size);
+                    ui.spacing_mut().item_spacing.x = theme::SP_S;
+                    let sheets = [(Mode::DopeSheet, icon::DIAMOND, "Dope Sheet"), (Mode::Graph, icon::CHART_LINE, "Graph")];
+                    ui::segmented(ui, &mut self.sheet.mode, &sheets);
+                    ui::switch_label(ui, &mut self.sheet.only_selected, "Only selected")
+                        .on_hover_text("The selected bone's keys alone");
+                    ui::divider(ui);
+                    let tip = "Auto Key: a change keys the frame shown. Off, a change is only shown until the \
+                               frame changes, unless I keys it";
+                    if toggle(ui, self.auto_key, icon::RECORD, tip).clicked() {
+                        self.auto_key = !self.auto_key;
+                    }
+                    let last = f32::from(self.source.frames.saturating_sub(1));
+                    if ui::bar_button(ui, icon::SKIP_BACK, "").on_hover_text("To the first frame (Shift+Left)").clicked() {
+                        (self.playing, self.frame) = (false, 0.0);
+                    }
+                    let tip = "To the key before (Down)";
+                    if ui::bar_button(ui, icon::CARET_DOUBLE_LEFT, "").on_hover_text(tip).clicked() {
+                        self.jump(false);
+                    }
+                    let play = if self.playing { icon::PAUSE } else { icon::PLAY };
+                    if toggle(ui, self.playing, play, "Play (Space)").clicked() {
+                        self.playing = !self.playing;
+                    }
+                    if ui::bar_button(ui, icon::CARET_DOUBLE_RIGHT, "").on_hover_text("To the key after (Up)").clicked() {
+                        self.jump(true);
+                    }
+                    let tip = "To the last frame (Shift+Right)";
+                    if ui::bar_button(ui, icon::SKIP_FORWARD, "").on_hover_text(tip).clicked() {
+                        (self.playing, self.frame) = (false, last);
+                    }
+                    ui::divider(ui);
+                    let mut f = self.at();
+                    if ui::bar_count(ui, "Frame", &mut f, 0.0..=last, "The frame shown").changed() {
+                        (self.playing, self.frame) = (false, f.round());
+                    }
+                    let mut end = last;
+                    let tip = "The last frame played, at 30 frames a second (the game's animations start at 0)";
+                    if ui::bar_count(ui, "End", &mut end, 1.0..=f32::from(MAX_FRAMES - 1), tip).changed() {
+                        self.begin_edit();
+                        self.source.frames = end.round() as u16 + 1;
+                    }
+                    let time = format!("{:.2} s of {:.2}", self.frame / FPS, last / FPS);
+                    let time = egui::RichText::new(time).monospace().size(theme::SIZE - 2.0).color(theme::WEAK);
+                    ui.add(egui::Label::new(time).truncate());
+                });
             });
+            ui.add_space(theme::SP_S);
             self.sheet_rect = ui.available_rect_before_wrap();
             let frames = self.source.clone();
             if self.sheet.ui(ui, &mut self.source, &mut self.history, &mut self.frame, &mut self.selected) {
@@ -1135,20 +1187,25 @@ impl AnimEditor {
             Path::RotationEuler => (0.5, 2, "°"),
             Path::RotationQuaternion => (0.004, 4, ""),
         };
+        let letter_colour = match (path, n) {
+            (Path::RotationQuaternion, 0) => theme::SOFT,
+            (Path::RotationQuaternion, n) => AXES[usize::from(n) - 1],
+            (_, n) => AXES[usize::from(n)],
+        };
         let response = ui
-            .scope(|ui| {
-                if let Some(c) = tint {
-                    let w = &mut ui.visuals_mut().widgets;
-                    for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
-                        (state.weak_bg_fill, state.bg_fill) = (c, c);
-                    }
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SP_S;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, theme::H_FIELD), Sense::hover());
+                let font = egui::FontId::proportional(theme::SIZE - 1.0);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, letter, font, letter_colour);
+                let w = &mut ui.visuals_mut().widgets;
+                let fill = tint.unwrap_or(theme::FIELD);
+                for (state, f) in [(&mut w.inactive, fill), (&mut w.hovered, tint.unwrap_or(theme::HOVER)), (&mut w.active, fill)] {
+                    (state.weak_bg_fill, state.bg_fill, state.bg_stroke) = (f, f, Stroke::NONE);
+                    state.corner_radius = ui::radius(theme::R_CONTROL);
                 }
-                let field = egui::DragValue::new(&mut shown)
-                    .speed(speed)
-                    .max_decimals(decimals)
-                    .prefix(format!("{letter}   "))
-                    .suffix(suffix);
-                ui.add_sized([ui.available_width(), 22.0], field)
+                let field = egui::DragValue::new(&mut shown).speed(speed).max_decimals(decimals).suffix(suffix);
+                ui.add_sized([ui.available_width(), theme::H_FIELD], field)
             })
             .inner;
         if response.changed() {
@@ -1208,104 +1265,117 @@ impl AnimEditor {
         self.source.bones[i].prune();
     }
 
-    /// Blender's side panel: the selected bone's location and rotation, and
-    /// the active keyframe.
-    fn item_ui(&mut self, ui: &mut egui::Ui) {
-        if !ui.input(|i| i.pointer.any_down()) && !ui.ctx().egui_wants_keyboard_input() {
-            self.editing = false;
-        }
-        let id = egui::Id::new(("anim-edit-item", &self.path));
-        egui::Panel::right(id).default_size(230.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("anim-edit-item-scroll").show(ui, |ui| {
-                ui.label(egui::RichText::new("Item").font(theme::strong(theme::SIZE)));
-                let Some(tag) = self.selected else {
-                    ui.label(egui::RichText::new("No bone selected.").weak());
-                    return;
-                };
-                let name = self.bone_name(tag);
-                ui.label(&name);
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Location").weak());
+    /// The Inspector's side of the Animation workspace: the selected bone's
+    /// keys, location and rotation, how the gizmo moves it, and the active
+    /// keyframe.
+    pub fn inspector_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(tag) = self.selected else {
+            ui::empty(ui, icon::BONE, "No bone selected", "Click a joint on the ped, or a bone in the Outliner, to pose it.");
+            return;
+        };
+        let name = self.bone_name(tag);
+        let keys = self.keys(tag).map_or(0, |b| b.key_frames().len());
+        let sub = match keys {
+            0 => "No keys".to_owned(),
+            1 => "1 key".to_owned(),
+            n => format!("{n} keys"),
+        };
+        ui::header(ui, icon::BONE, &name, &sub, false);
+        ui.add_space(theme::SP_S);
+        let frame = self.at();
+        let here = self.keys(tag).is_some_and(|b| b.channels.iter().any(|c| c.curve.key_at(frame).is_some()));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(theme::SP_XS, theme::SP_XS);
+            if ui::action(ui, icon::DIAMOND, "Insert key", "Its location and rotation, at this frame (I)").clicked() {
+                self.insert_key(tag);
+            }
+            let delete = ui.add_enabled_ui(here, |ui| ui::action(ui, icon::TRASH, "Delete key", "Its key at this frame (Alt+I)"));
+            if delete.inner.clicked() {
+                self.step();
+                self.remove_key(tag, frame);
+            }
+        });
+        ui.add_space(theme::SP_S);
+        egui::ScrollArea::vertical().id_salt(("anim-inspector", &self.path)).auto_shrink([false; 2]).show(ui, |ui| {
+            let can_reach = self.limb().is_some();
+            ui::section(ui, "anim-gizmo", "Gizmo", "", true, false, |ui| {
+                let tools = [(false, icon::ARROWS_CLOCKWISE, "Turn"), (true, icon::HAND_GRABBING, "Reach")];
+                ui::prop(ui, Prop::new("Moves", "").tip("Turn the bone, or reach: move it, the two above it following"), |ui| {
+                    let mut reach = self.reach && can_reach;
+                    ui.add_enabled_ui(can_reach || !self.reach, |ui| ui::segmented(ui, &mut reach, &tools));
+                    if reach != (self.reach && can_reach) && (can_reach || !reach) {
+                        self.reach = reach;
+                    }
+                });
+                if self.reach && can_reach {
+                    let tip = "The bone stays turned as it is while its limb moves: a hand keeps facing the same way. \
+                               Off, it turns with the bone above it";
+                    ui::prop(ui, Prop::new("Keep its turn", "").tip(tip), |ui| ui::switch(ui, &mut self.keep_turn));
+                } else if !can_reach {
+                    note(ui, "Reach is for a hand or a foot, the end of a limb.");
+                }
+            });
+            ui::section(ui, "anim-location", "Location", "m", true, false, |ui| {
                 for n in 0..3 {
                     self.field(ui, tag, &name, Path::Location, n);
                 }
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Rotation").weak());
-                let mode = self.keys(tag).map(|b| b.rotation_mode).unwrap_or_default();
+            });
+            let mode = self.keys(tag).map(|b| b.rotation_mode).unwrap_or_default();
+            ui::section(ui, "anim-rotation", "Rotation", mode.label(), true, false, |ui| {
+                let mut chosen = mode;
+                ui::prop(ui, Prop::new("Mode", ""), |ui| {
+                    let w = ui.available_width();
+                    ui::pick(ui, ("anim-edit-mode", &self.path), chosen.label(), w, false, |ui| {
+                        RotationMode::ALL.iter().any(|m| ui.selectable_value(&mut chosen, *m, m.label()).changed())
+                    })
+                });
                 for n in 0..mode.path().size() {
                     self.field(ui, tag, &name, mode.path(), n);
                 }
-                let mut chosen = mode;
-                egui::ComboBox::from_id_salt(("anim-edit-mode", &self.path))
-                    .width(ui.available_width())
-                    .selected_text(chosen.label())
-                    .show_ui(ui, |ui| {
-                        for m in RotationMode::ALL {
-                            ui.selectable_value(&mut chosen, m, m.label());
-                        }
-                    });
                 if chosen != mode {
                     self.step();
                     let i = self.entry(tag, &name);
                     self.source.bones[i].set_rotation_mode(chosen);
                     self.loose.retain(|k, _| k.0 != tag || k.1 == Path::Location);
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Insert Keyframe").on_hover_text("I").clicked() {
-                        self.insert_key(tag);
-                    }
-                    let frame = self.at();
-                    let here = self.keys(tag).is_some_and(|b| b.channels.iter().any(|c| c.curve.key_at(frame).is_some()));
-                    if ui.add_enabled(here, egui::Button::new("Delete")).on_hover_text("Alt+I").clicked() {
-                        self.step();
-                        self.remove_key(tag, frame);
-                    }
-                });
-                ui.separator();
-                self.active_key_ui(ui);
+                legend(ui);
             });
+            ui::section(ui, "anim-active-key", "Active keyframe", "", true, false, |ui| self.active_key_ui(ui));
         });
     }
 
     /// The key last clicked in the sheet: Blender's Active Keyframe.
     fn active_key_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new("Active Keyframe").font(theme::strong(theme::SIZE)));
         let Some((before, path)) = self.sheet.active_key(&mut self.source).map(|(c, i)| (c.curve.keys[i], c.path)) else {
-            ui.label(egui::RichText::new("Click a key in the sheet below.").weak());
+            note(ui, "Click a key in the Dope Sheet or the Graph Editor.");
             return;
         };
         let u = unit(path);
         let mut key = before;
-        let wide = ui.available_width();
-        egui::ComboBox::from_id_salt(("anim-edit-interp", &self.path))
-            .width(wide)
-            .selected_text(key.interpolation.label())
-            .show_ui(ui, |ui| {
-                for kind in Interpolation::ALL {
-                    ui.selectable_value(&mut key.interpolation, kind, kind.label());
-                }
-            });
-        let (mut frame, mut value) = (key.frame, key.value * u);
-        ui.add_sized([wide, 22.0], egui::DragValue::new(&mut frame).speed(0.2).max_decimals(0).prefix("Frame   "));
-        ui.add_sized([wide, 22.0], egui::DragValue::new(&mut value).speed(0.01 * u.max(1.0)).prefix("Value   "));
-        key.shift(frame.round() - key.frame, value / u - key.value);
+        ui::prop(ui, Prop::new("Interpolation", ""), |ui| {
+            let w = ui.available_width();
+            ui::pick(ui, ("anim-edit-interp", &self.path), key.interpolation.label(), w, false, |ui| {
+                Interpolation::ALL.iter().any(|k| ui.selectable_value(&mut key.interpolation, *k, k.label()).changed())
+            })
+        });
+        let (mut frame, mut value) = (f64::from(key.frame), f64::from(key.value * u));
+        ui::prop(ui, Prop::new("Frame", ""), |ui| ui::number_edit(ui, &mut frame, false, 0.2, 0, ""));
+        ui::prop(ui, Prop::new("Value", ""), |ui| ui::number_edit(ui, &mut value, false, f64::from(0.01 * u.max(1.0)), 3, ""));
+        key.shift((frame as f32).round() - key.frame, value as f32 / u - key.value);
         for right in [false, true] {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(if right { "Right Handle" } else { "Left Handle" }).weak());
+            ui::caption(ui, if right { "Right handle" } else { "Left handle" });
             let kind = if right { &mut key.right_type } else { &mut key.left_type };
-            egui::ComboBox::from_id_salt(("anim-edit-handle", right, &self.path))
-                .width(wide)
-                .selected_text(kind.label())
-                .show_ui(ui, |ui| {
-                    for h in Handle::ALL {
-                        ui.selectable_value(kind, h, h.label());
-                    }
-                });
+            ui::prop(ui, Prop::new("Type", ""), |ui| {
+                let w = ui.available_width();
+                ui::pick(ui, ("anim-edit-handle", right, &self.path), kind.label(), w, false, |ui| {
+                    Handle::ALL.iter().any(|h| ui.selectable_value(kind, *h, h.label()).changed())
+                })
+            });
             let at = if right { key.right } else { key.left };
-            let (mut hf, mut hv) = (at[0], at[1] * u);
-            ui.add_sized([wide, 22.0], egui::DragValue::new(&mut hf).speed(0.1).max_decimals(2).prefix("Frame   "));
-            ui.add_sized([wide, 22.0], egui::DragValue::new(&mut hv).speed(0.01 * u.max(1.0)).prefix("Value   "));
+            let (mut hf, mut hv) = (f64::from(at[0]), f64::from(at[1] * u));
+            ui::prop(ui, Prop::new("Frame", ""), |ui| ui::number_edit(ui, &mut hf, false, 0.1, 2, ""));
+            ui::prop(ui, Prop::new("Value", ""), |ui| ui::number_edit(ui, &mut hv, false, f64::from(0.01 * u.max(1.0)), 3, ""));
+            let (hf, hv) = (hf as f32, hv as f32);
             if hf != at[0] || hv != at[1] * u {
                 // Placed by hand, a handle isn't automatic any more.
                 let kind = if right { &mut key.right_type } else { &mut key.left_type };
@@ -1328,10 +1398,61 @@ impl AnimEditor {
         }
     }
 
+    /// The tools on the view's rail, the view's button and the hint, over the view.
+    fn overlays(&mut self, ui: &egui::Ui) {
+        let rect = self.view_rect;
+        if self.ped.is_none() || !rect.is_positive() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let gap = theme::GAP as f32;
+        let path = self.path.clone();
+        let area = |name: &str| egui::Area::new(egui::Id::new((name, &path))).order(egui::Order::Middle).constrain_to(rect);
+        let can_reach = self.limb().is_some();
+        area("anim-rail").fixed_pos(rect.left_top() + Vec2::splat(gap)).show(&ctx, |ui| {
+            ui::overlay().show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if ui::tool_button(ui, !self.reach, icon::ARROWS_CLOCKWISE, "Turn: the gizmo turns the bone (R in the view)").clicked() {
+                    self.reach = false;
+                }
+                let tip = "Reach: the gizmo moves a hand or a foot, the two bones above it following";
+                let reach = ui.add_enabled_ui(can_reach || self.reach, |ui| ui::tool_button(ui, self.reach, icon::HAND_GRABBING, tip));
+                if reach.inner.on_disabled_hover_text("Reach: select a hand or a foot").clicked() {
+                    self.reach = !self.reach;
+                }
+            });
+        });
+        let view = area("anim-view").pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(rect.left_bottom() + egui::vec2(gap, -gap)).show(&ctx, |ui| {
+            ui::overlay().show(ui, |ui| {
+                if ui::icon_button(ui, icon::CORNERS_OUT, "The whole ped (double-click the view)").clicked()
+                    && let Some(ped) = &self.ped
+                {
+                    self.camera.frame(ped.min, ped.max);
+                }
+            });
+        });
+        let room = rect.right() - view.response.rect.right() - 2.0 * gap - 20.0;
+        if room > 120.0 {
+            let text = match self.selected {
+                Some(_) => "G moves the bone, R turns it, I keys it · drag turns the view, right drag pans",
+                None => "Click a joint to pose its bone · drag turns the view, right drag pans, the wheel zooms",
+            };
+            let hint = area("anim-hint").pivot(egui::Align2::RIGHT_BOTTOM).interactable(false);
+            hint.fixed_pos(rect.right_bottom() + egui::vec2(-gap, -gap)).show(&ctx, |ui| {
+                ui::overlay().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_max_width(room);
+                    let text = egui::RichText::new(text).size(theme::SIZE - 1.0).color(theme::SOFT);
+                    ui.add(egui::Label::new(text).truncate());
+                });
+            });
+        }
+    }
+
     /// The 3D view: the ped, its joints over it, and the gizmo on the selected bone.
     fn viewport_ui(&mut self, ui: &mut egui::Ui, gpu: &Gpu) {
         let size = ui.available_size().max(Vec2::splat(16.0));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        self.view_rect = rect;
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = ((rect.width() * ppp) as u32, (rect.height() * ppp) as u32);
         let aspect = rect.width() / rect.height().max(1.0);
@@ -1568,7 +1689,7 @@ impl AnimEditor {
             None => String::new(),
         };
         let font = egui::FontId::proportional(theme::SIZE);
-        painter.text(rect.left_top() + Vec2::new(12.0, 10.0), egui::Align2::LEFT_TOP, format!("{what}{along}"), font, theme::TEXT);
+        painter.text(rect.center_top() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_TOP, format!("{what}{along}"), font, theme::TEXT);
         if m.kind == Transform3::Rotate {
             painter.line_segment([pivot, cursor], Stroke::new(1.0, Color32::from_white_alpha(140)));
         }

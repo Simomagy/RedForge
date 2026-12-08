@@ -10,6 +10,8 @@ use rf_render::{GpuTexture, PreviewMode, PreviewTarget};
 
 use super::{Gpu, Job, status_ui};
 use crate::game::Game;
+use crate::theme::{self, icon};
+use crate::ui;
 
 struct Ready {
     dict: TextureDictionary,
@@ -70,10 +72,12 @@ impl TextureViewer {
             status_ui(ui, &self.job, &self.title);
             return;
         };
-        egui::Panel::left(egui::Id::new(("texture-list", &self.path))).default_size(300.0).show(ui, |ui| {
+        let frame = egui::Frame::new().inner_margin(egui::Margin { right: theme::GAP, ..Default::default() });
+        let panel = egui::Panel::left(egui::Id::new(("texture-list", &self.path))).default_size(300.0).frame(frame);
+        panel.show_separator_line(false).show(ui, |ui| {
             r.list_ui(ui);
         });
-        egui::CentralPanel::default().show(ui, |ui| r.preview_ui(ui, gpu));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| r.preview_ui(ui, gpu));
     }
 }
 
@@ -91,15 +95,13 @@ fn format_name(t: &rf_formats::formats::ytd::Texture) -> String {
 impl Ready {
     fn list_ui(&mut self, ui: &mut egui::Ui) {
         let textures = self.dict.textures.as_deref().unwrap_or(&[]);
-        ui.label(format!("{} textures", textures.len()));
-        ui.separator();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        ui::caption(ui, &format!("Textures · {}", textures.len()));
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             for (i, t) in textures.iter().enumerate() {
                 let Some(t) = t else { continue };
                 let name = t.base.name.as_deref().unwrap_or("(no name)");
-                let label = egui::RichText::new(name);
-                let response = ui.selectable_label(i == self.selected, label).on_hover_text(format_name(t));
-                ui.label(egui::RichText::new(format_name(t)).small().weak());
+                let size = format!("{}×{}", t.base.width, t.base.height);
+                let response = ui::list_row(ui, i == self.selected, icon::IMAGE, name, &size).on_hover_text(format_name(t));
                 if response.clicked() && i != self.selected {
                     self.selected = i;
                     self.mip = 0;
@@ -126,44 +128,49 @@ impl Ready {
         let tex = match self.texture(gpu) {
             Ok(t) => t,
             Err(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, e);
+                ui::banner(ui, ui::Tone::Warn, icon::WARNING, &e, None);
                 return;
             }
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(&tex.name);
-            ui.label(format!("{}×{} {:?} to {:?}", tex.width, tex.height, tex.source_format, tex.gpu_format));
+        ui::bar().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(theme::SP_S, theme::SP_S);
+                ui.label(egui::RichText::new(&tex.name).strong().color(theme::TEXT));
+                let info = format!("{}×{} {:?} to {:?}", tex.width, tex.height, tex.source_format, tex.gpu_format);
+                ui.label(egui::RichText::new(info).size(theme::SIZE - 1.0).color(theme::WEAK));
+                ui::divider(ui);
+                let mut changed = false;
+                let modes = [
+                    (PreviewMode::Rgba, "", "RGBA"),
+                    (PreviewMode::Rgb, "", "RGB"),
+                    (PreviewMode::Alpha, "", "A"),
+                    (PreviewMode::Red, "", "R"),
+                    (PreviewMode::Green, "", "G"),
+                    (PreviewMode::Blue, "", "B"),
+                    (PreviewMode::Normal, "", "Normal"),
+                ];
+                changed |= ui::segmented(ui, &mut self.mode, &modes);
+                if tex.mips > 1 {
+                    let mut mip = self.mip as f32;
+                    if ui::bar_count(ui, "Mip", &mut mip, 0.0..=(tex.mips - 1) as f32, "The mip level shown").changed() {
+                        self.mip = mip as u32;
+                        changed = true;
+                    }
+                }
+                if tex.layers > 1 {
+                    let what = if tex.kind == rf_render::TextureKind::Cube { "Face" } else { "Layer" };
+                    let mut layer = self.layer as f32;
+                    if ui::bar_count(ui, what, &mut layer, 0.0..=(tex.layers - 1) as f32, "").changed() {
+                        self.layer = layer as u32;
+                        changed = true;
+                    }
+                }
+                ui::divider(ui);
+                ui::segmented(ui, &mut self.zoom, &[(0.0, "", "Fit"), (1.0, "", "1:1")]);
+                self.dirty |= changed;
+            });
         });
-        ui.horizontal_wrapped(|ui| {
-            let mut changed = false;
-            if tex.mips > 1 {
-                changed |= ui.add(egui::Slider::new(&mut self.mip, 0..=tex.mips - 1).text("Mip")).changed();
-            }
-            if tex.layers > 1 {
-                let what = if tex.kind == rf_render::TextureKind::Cube { "Face" } else { "Layer" };
-                changed |= ui.add(egui::Slider::new(&mut self.layer, 0..=tex.layers - 1).text(what)).changed();
-            }
-            for (mode, label) in [
-                (PreviewMode::Rgba, "RGBA"),
-                (PreviewMode::Rgb, "RGB"),
-                (PreviewMode::Alpha, "A"),
-                (PreviewMode::Red, "R"),
-                (PreviewMode::Green, "G"),
-                (PreviewMode::Blue, "B"),
-                (PreviewMode::Normal, "Normal"),
-            ] {
-                changed |= ui.selectable_value(&mut self.mode, mode, label).changed();
-            }
-            ui.separator();
-            if ui.selectable_label(self.zoom == 0.0, "Fit").clicked() {
-                self.zoom = 0.0;
-            }
-            if ui.selectable_label(self.zoom == 1.0, "1:1").clicked() {
-                self.zoom = 1.0;
-            }
-            self.dirty |= changed;
-        });
-        ui.separator();
+        ui.add_space(theme::SP_S);
 
         let (mw, mh) = ((tex.width >> self.mip).max(1), (tex.height >> self.mip).max(1));
         // The preview is drawn at the mip's size, at most 4096.

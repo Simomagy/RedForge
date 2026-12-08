@@ -16,17 +16,17 @@ use crate::exporting::Exporting;
 use crate::settings::Settings;
 use crate::theme::{self, icon};
 
-const RESOURCES_FOLDER: &str = "RedM.ResourcesFolder";
-const AUTHOR: &str = "RedM.Author";
+pub(crate) const RESOURCES_FOLDER: &str = "RedM.ResourcesFolder";
+pub(crate) const AUTHOR: &str = "RedM.Author";
 /// The C#'s project settings: the .rfproj files opened, most recent first
 /// (separated by `|`), the one open when quitting, and whether it opens again.
 const RECENT: &str = "Project.Recent";
 const LAST: &str = "Project.Last";
-const REOPEN_LAST: &str = "Project.ReopenLast";
+pub(crate) const REOPEN_LAST: &str = "Project.ReopenLast";
 /// The project's `export` setting for the ymap new things go in (its file name).
 const PLACE_IN: &str = "placeIn";
 /// Whether files added from elsewhere are copied into the project's folder.
-const COPY_ADDED: &str = "Project.CopyAdded";
+pub(crate) const COPY_ADDED: &str = "Project.CopyAdded";
 /// The project's `export` setting with the files the last export wrote
 /// (`|`-separated): the next one takes out those that left the project.
 const EXPORTED: &str = "exported";
@@ -177,7 +177,8 @@ fn file_name(file: &Path) -> String {
 
 #[derive(Default)]
 pub struct ProjectPane {
-    status: Option<String>,
+    /// The last thing the pane has to say, and whether it's a problem.
+    status: Option<(String, bool)>,
     new_map_name: String,
     confirm: Option<Pending>,
     /// The export form, filled from the project when it opens.
@@ -203,7 +204,11 @@ pub struct ProjectPane {
     /// What saving or exporting did, for the app to show (and whether it
     /// failed).
     pub toast: Option<(String, bool)>,
-    /// How tall the RedM resource section and the status were last frame:
+    /// The Export window (File › Export settings…) is open.
+    pub export_open: bool,
+    /// An export found no resources folder: the Export window says so.
+    export_needs_folder: bool,
+    /// How tall the RedM resource card and the status were last frame:
     /// the files' list takes the rest.
     bottom_height: f32,
     /// When the changed files were last autosaved.
@@ -278,7 +283,7 @@ impl ProjectPane {
             Ok(done) => self.exported(editor, &exporting, done),
             Err(e) if e == STOPPED => {
                 let text = format!("Export stopped: {} is as it was", exporting.name);
-                self.status = Some(text.clone());
+                self.tell(text.clone(), false);
                 self.toast = Some((text, false));
             }
             Err(e) => {
@@ -387,7 +392,7 @@ impl ProjectPane {
             match editor.restore_autosave(&dir) {
                 Ok(n) => {
                     let done = format!("Restored the unsaved changes of {}", crate::map::tools::count(n, "file"));
-                    self.status = Some(done.clone());
+                    self.tell(done.clone(), false);
                     self.toast = Some((done, false));
                 }
                 Err(e) => self.fail(format!("Restoring the autosave: {e}")),
@@ -442,7 +447,7 @@ impl ProjectPane {
     fn open_from_outside(&mut self, editor: &mut Editor, settings: &mut Settings, file: PathBuf) {
         let open = editor.project.as_ref().and_then(|p| p.file.clone());
         if open.as_deref().is_some_and(|f| same_file(f, &file)) {
-            self.status = Some(format!("{} is open already", file_name(&file)));
+            self.tell(format!("{} is open already", file_name(&file)), false);
         } else if self.exporting.is_some() {
             self.after_export = Some(Pending::Open(file));
         } else if editor.project.is_some() || editor.has_unsaved() {
@@ -453,50 +458,12 @@ impl ProjectPane {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
-        let title = match &editor.project {
-            Some(p) => p.name(),
-            None => "No project".into(),
-        };
-        let path = editor.project.as_ref().and_then(|p| p.file.as_ref()).map(|f| f.display().to_string());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title).font(theme::heading(theme::SIZE + 4.0)))
-                .on_hover_text(path.as_deref().unwrap_or("Not saved yet"));
-        });
-        ui.horizontal_wrapped(|ui| {
-            let tip = if editor.project.is_some() {
-                "A new, empty project, in place of this one"
-            } else {
-                "A new project, saved as an .rfproj; what's edited now goes in it"
-            };
-            if ui.button(theme::icon_text(icon::PLUS, "New…")).on_hover_text(tip).clicked() {
-                self.new_asking(editor, settings);
-            }
-            if ui.button(theme::icon_text(icon::FOLDER_OPEN, "Open…")).on_hover_text("Ctrl+O").clicked() {
-                self.open_dialog(editor, settings);
-            }
-            if ui.button(theme::icon_text(icon::FLOPPY_DISK, "Save all")).on_hover_text("Ctrl+S").clicked() {
-                self.save_all(editor, settings);
-            }
-            if ui.add_enabled(editor.project.is_some(), egui::Button::new(theme::icon_text(icon::X, "Close"))).clicked()
-            {
-                self.close_asking(editor, settings);
-            }
-            ui.menu_button(theme::icon_text(icon::DOTS_THREE, "More"), |ui| {
-                let mut reopen = settings.get(REOPEN_LAST) != Some("false");
-                if ui.checkbox(&mut reopen, "Reopen the last project at start").changed() {
-                    settings.set(REOPEN_LAST, reopen.to_string());
-                }
-                let mut copy = settings.get(COPY_ADDED) != Some("false");
-                let tip = "Files added from another folder are copied into the project's, so the project keeps them";
-                if ui.checkbox(&mut copy, "Copy added files into the project's folder").on_hover_text(tip).changed() {
-                    settings.set(COPY_ADDED, copy.to_string());
-                }
-            });
-        });
+        self.header(ui, editor, settings);
+        ui.add_space(theme::SP_S);
         ui.horizontal_wrapped(|ui| {
             let tip = "Game files, their XML from Sollumz (converted), or animations made here \
                        (.rfanim.json); you can drop them on the window too";
-            if ui.button(theme::icon_text(icon::FILE_PLUS, "Add files…")).on_hover_text(tip).clicked() {
+            if crate::ui::secondary(ui, icon::FILE_PLUS, "Add files…").on_hover_text(tip).clicked() {
                 let mut dialog = rfd::FileDialog::new().add_filter(
                     "Game files and their XML",
                     &["ymap", "ytyp", "ydr", "ydd", "yft", "ytd", "ybn", "ynv", "ymf", "xml", "json"],
@@ -508,8 +475,7 @@ impl ProjectPane {
                     self.add_files(editor, settings, files);
                 }
             }
-            if ui
-                .button(theme::icon_text(icon::FOLDER_PLUS, "Add folder…"))
+            if crate::ui::secondary(ui, icon::FOLDER_PLUS, "Add folder…")
                 .on_hover_text("Its game files and its subfolders' are in the project")
                 .clicked()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -520,11 +486,17 @@ impl ProjectPane {
         });
         ui.horizontal(|ui| {
             let suggested = suggested_map_name(editor);
-            let field =
-                ui.add(egui::TextEdit::singleline(&mut self.new_map_name).hint_text(&suggested).desired_width(140.0));
+            let button_w = 104.0;
+            let width = (ui.available_width() - button_w - ui.spacing().item_spacing.x).max(80.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.new_map_name)
+                    .hint_text(&suggested)
+                    .desired_width(width)
+                    .min_size(egui::vec2(width, theme::H_BUTTON))
+                    .vertical_align(egui::Align::Center),
+            );
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let made = ui
-                .button(theme::icon_text(icon::MAP_PIN, "New ymap"))
+            let made = crate::ui::secondary(ui, icon::MAP_PIN, "New ymap")
                 .on_hover_text("An empty ymap to place things in (the name in the field, or the one it suggests)")
                 .clicked();
             if made || enter {
@@ -535,7 +507,7 @@ impl ProjectPane {
                 match editor.new_map(&name) {
                     Ok(_) => {
                         let done = format!("Made {name}.ymap: new things go in it");
-                        self.status = Some(done.clone());
+                        self.tell(done.clone(), false);
                         self.toast = Some((done, false));
                         self.new_map_name.clear();
                     }
@@ -543,6 +515,7 @@ impl ProjectPane {
                 }
             }
         });
+        ui.add_space(theme::SP_XS);
         ui.separator();
 
         let entries = editor.project_entries();
@@ -595,11 +568,17 @@ impl ProjectPane {
             }
         });
         let bottom = ui.scope(|ui| {
-            ui.separator();
-            self.export_ui(ui, editor, settings);
-            if let Some(s) = &self.status {
-                ui.separator();
-                ui.label(RichText::new(s).small());
+            ui.add_space(theme::SP_S);
+            self.export_card(ui, editor, settings);
+            if let Some((text, bad)) = &self.status {
+                ui.add_space(theme::SP_S);
+                let (tone, glyph) = match bad {
+                    true => (crate::ui::Tone::Warn, icon::WARNING),
+                    false => (crate::ui::Tone::Neutral, icon::INFO),
+                };
+                if crate::ui::notice(ui, tone, glyph, text) {
+                    self.status = None;
+                }
             }
         });
         self.bottom_height = bottom.response.rect.height();
@@ -617,9 +596,16 @@ impl ProjectPane {
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             if let Some(DocKey::Map(name)) = e.doc {
-                let target = editor.target == Some(name);
-                if ui.radio(target, "").on_hover_text("Place and paste into this ymap").clicked() {
+                let target = editor.target == Some(name) && editor.place_interior.is_none();
+                if crate::ui::pin(
+                    ui,
+                    target,
+                    "Where new things go: placed, pasted and painted (Into, in the status bar)",
+                )
+                .clicked()
+                {
                     editor.target = Some(name);
+                    editor.place_interior = None;
                 }
             }
             let tip = match &e.path {
@@ -732,43 +718,6 @@ impl ProjectPane {
         }
     }
 
-    /// The project's part of the File menu.
-    pub fn file_menu(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
-        let open = editor.project.is_some();
-        if ui.button("New project…").clicked() {
-            ui.close();
-            self.new_asking(editor, settings);
-        }
-        if ui.add(egui::Button::new("Open project…").shortcut_text("Ctrl+O")).clicked() {
-            ui.close();
-            self.open_dialog(editor, settings);
-        }
-        let recent = recent(settings);
-        ui.add_enabled_ui(!recent.is_empty(), |ui| {
-            ui.menu_button("Open recent", |ui| {
-                for file in recent.iter().take(10) {
-                    if ui.button(file_name(file)).on_hover_text(file.display().to_string()).clicked() {
-                        ui.close();
-                        self.open_asking(editor, settings, file.clone());
-                    }
-                }
-            });
-        });
-        ui.separator();
-        if ui.add(egui::Button::new("Save all").shortcut_text("Ctrl+S")).clicked() {
-            ui.close();
-            self.save_all(editor, settings);
-        }
-        if ui.add_enabled(open, egui::Button::new("Export RedM resource").shortcut_text("Ctrl+E")).clicked() {
-            ui.close();
-            self.export_now(editor, settings);
-        }
-        if ui.add_enabled(open, egui::Button::new("Close project")).clicked() {
-            ui.close();
-            self.close_asking(editor, settings);
-        }
-    }
-
     /// Files and folders added (dropped on the window, or Add files…): game
     /// files join the project, copied into its folder when they're elsewhere
     /// (unless More says not to); XML exports (`x.ydr.xml`) as their game
@@ -833,10 +782,10 @@ impl ProjectPane {
         }
         let done = done.join(", ");
         if problems.is_empty() {
-            self.status = Some(done.clone());
+            self.tell(done.clone(), false);
             self.toast = Some((done, false));
         } else {
-            self.status = Some(format!("{done}\n{}", problems.join("\n")));
+            self.tell(format!("{done}\n{}", problems.join("\n")), true);
             self.toast = Some((format!("{done}; {}", problems[0]), true));
         }
     }
@@ -898,7 +847,7 @@ impl ProjectPane {
                 remember(settings, file);
                 self.after_load(editor, problems);
             }
-            Err(e) => self.status = Some(e),
+            Err(e) => self.tell(e, true),
         }
         self.export = None;
         self.selected.clear();
@@ -923,7 +872,7 @@ impl ProjectPane {
             log::info!("{file} opened ({:.2?})", t.elapsed());
             match opened {
                 Ok(problems) => self.after_load(editor, problems),
-                Err(e) => self.status = Some(e),
+                Err(e) => self.tell(e, true),
             }
             self.restore_target(editor);
             self.find_autosave(editor);
@@ -941,18 +890,25 @@ impl ProjectPane {
 
     fn after_load(&mut self, editor: &mut Editor, problems: Vec<String>) {
         let _ = editor.save_project_file();
-        self.status = Some(if problems.is_empty() {
-            format!("{} files in the project", editor.project_entries().len())
-        } else {
-            problems.join("\n")
-        });
+        let bad = !problems.is_empty();
+        let text = match bad {
+            false => format!("{} files in the project", editor.project_entries().len()),
+            true => problems.join("\n"),
+        };
+        self.tell(text, bad);
     }
 
     fn report(&mut self, result: Result<String, String>) {
-        self.status = Some(match result {
-            Ok(s) => s,
-            Err(e) => e,
-        });
+        match result {
+            Ok(s) => self.tell(s, false),
+            Err(e) => self.tell(e, true),
+        }
+    }
+
+    /// What the pane says under the export card, until closed or replaced;
+    /// `bad` for a problem.
+    fn tell(&mut self, text: impl Into<String>, bad: bool) {
+        self.status = Some((text.into(), bad));
     }
 
     /// Saves every changed file (asking where the project goes if it has no
@@ -968,7 +924,7 @@ impl ProjectPane {
             };
             let file = with_extension(file, "rfproj");
             if let Err(e) = editor.new_project(&file) {
-                self.status = Some(e);
+                self.tell(e, true);
                 return;
             }
             remember(settings, &file);
@@ -980,7 +936,7 @@ impl ProjectPane {
                     0 => "Nothing to save".to_owned(),
                     n => format!("Saved {}", crate::map::tools::count(n, "file")),
                 };
-                self.status = Some(saved.clone());
+                self.tell(saved.clone(), false);
                 self.toast = Some((saved, false));
                 let on_save =
                     editor.project.as_ref().is_some_and(|p| p.export.get("onSave").is_some_and(|v| v == "true"));
@@ -1141,137 +1097,321 @@ impl ProjectPane {
         }))
     }
 
-    /// Exporting as a RedM resource; the choices are kept in the project.
-    fn export_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
-        let mut filled = None;
-        egui::CollapsingHeader::new("RedM resource").default_open(false).show(ui, |ui| {
-            let Some(form) = self.form(editor, settings) else {
-                ui.label(RichText::new("Make or open a project first.").weak());
-                return;
-            };
-            let Some(project) = &editor.project else { return };
-            let has_interior = editor.has_interior();
-            let own_zone = project.items().iter().find_map(|f| zones::own_number(f));
-            egui::Grid::new("redm-export").num_columns(2).show(ui, |ui| {
-                ui.label("Resource name");
-                ui.text_edit_singleline(&mut form.resource);
-                ui.end_row();
-                ui.label("Resources folder");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut form.folder)
-                        .on_hover_text("For example the server's resources/[maps]");
-                    if ui.button("…").clicked()
-                        && let Some(f) = rfd::FileDialog::new().pick_folder()
-                    {
-                        form.folder = f.display().to_string();
-                    }
+    /// The RedM resource at the pane's foot, on a card: what it is and
+    /// where it goes, then Settings… (the Export window) and Export.
+    fn export_card(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
+        let Some(form) = self.form(editor, settings) else { return };
+        let name = redm::safe_name(&form.resource);
+        let no_folder = !Path::new(form.folder.trim()).is_dir();
+        let sub = match (form.folder.trim().is_empty(), no_folder) {
+            (true, _) => "No resources folder yet".to_owned(),
+            (false, true) => format!("{} isn't there", form.folder.trim()),
+            (false, false) => Path::new(&form.folder).join(&name).display().to_string(),
+        };
+        let (mut export, mut open) = (false, false);
+        crate::ui::card().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::PACKAGE).size(theme::SIZE + 4.0).color(theme::ACCENT));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(&name).font(theme::strong(theme::SIZE)).color(theme::TEXT))
+                            .truncate(),
+                    );
+                    let colour = if no_folder { theme::WARN_TEXT } else { theme::WEAK };
+                    ui.add(egui::Label::new(RichText::new(&sub).size(theme::SIZE - 2.0).color(colour)).truncate())
+                        .on_hover_text(&sub);
                 });
-                ui.end_row();
-                ui.label("Author");
-                ui.text_edit_singleline(&mut form.author);
-                ui.end_row();
-                ui.label("Version");
-                ui.text_edit_singleline(&mut form.version);
-                ui.end_row();
-                ui.label("Description");
-                ui.text_edit_singleline(&mut form.description);
-                ui.end_row();
+            });
+            ui.add_space(theme::SP_S);
+            // Two buttons sharing the width.
+            let gap = theme::SP_S;
+            let w = ((ui.available_width() - gap) / 2.0).floor();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let half = egui::vec2(w, theme::H_BUTTON);
+                let layout = egui::Layout::top_down_justified(egui::Align::Center);
+                open = ui
+                    .allocate_ui_with_layout(half, layout, |ui| {
+                        crate::ui::secondary(ui, icon::SLIDERS_HORIZONTAL, "Settings…")
+                    })
+                    .inner
+                    .on_hover_text("Export settings: name, folder, author… (File › Export settings…)")
+                    .clicked();
+                export = ui
+                    .allocate_ui_with_layout(half, layout, |ui| crate::ui::primary(ui, icon::EXPORT, "Export"))
+                    .inner
+                    .on_hover_text("Export the RedM resource (Ctrl+E)")
+                    .clicked();
+            });
+        });
+        if open {
+            self.export_open = true;
+        }
+        if export {
+            self.export(editor, settings, false);
+        }
+    }
+
+    /// File › Export settings…: the RedM resource's choices (kept in the
+    /// project), what an export writes, and Export.
+    pub fn export_window(&mut self, ctx: &egui::Context, editor: &mut Editor, settings: &mut Settings) {
+        if !self.export_open {
+            return;
+        }
+        if editor.project.is_none() {
+            self.export_open = false;
+            return;
+        }
+        let mut open = true;
+        let (mut filled, mut export, mut manifest, mut on_save_to) = (None, false, false, None);
+        let files = editor.project_entries().iter().filter(|e| e.path.is_some()).count();
+        egui::Window::new("Export")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(theme::card(16))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                let needs_folder = self.export_needs_folder;
+                let Some(form) = self.form(editor, settings) else { return };
+                let Some(project) = &editor.project else { return };
+                let has_interior = editor.has_interior();
+                let own_zone = project.items().iter().find_map(|f| zones::own_number(f));
+                use crate::ui::{self as w, Prop};
+                if needs_folder && !Path::new(&form.folder).is_dir() {
+                    let text = "Choose the folder the RedM resource goes in, such as the server's \
+                                resources/[maps], then Export.";
+                    w::banner(ui, w::Tone::Warn, icon::FOLDER_OPEN, text, None);
+                    ui.add_space(theme::SP_S);
+                }
+                w::section(ui, "export-resource", "Resource", "", true, false, |ui| {
+                    w::prop(
+                        ui,
+                        Prop::new("Name", "").tip("The resource's folder, and what server.cfg ensures"),
+                        |ui| {
+                            w::text(ui, &mut form.resource, "my_map");
+                        },
+                    );
+                    let tip = "Where resources go, such as the server's resources/[maps]";
+                    w::prop(ui, Prop::new("Folder", "").tip(tip), |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SP_XS;
+                            if w::icon_button(ui, icon::FOLDER_OPEN, "Choose the folder").clicked()
+                                && let Some(f) = rfd::FileDialog::new().pick_folder()
+                            {
+                                form.folder = f.display().to_string();
+                            }
+                            w::text(ui, &mut form.folder, "resources/[maps]");
+                        });
+                    });
+                    w::prop(ui, Prop::new("Author", "").tip("In fxmanifest.lua"), |ui| {
+                        w::text(ui, &mut form.author, "");
+                    });
+                    w::prop(ui, Prop::new("Version", "").tip("In fxmanifest.lua"), |ui| {
+                        w::text(ui, &mut form.version, "1.0.0");
+                    });
+                    w::prop(ui, Prop::new("Description", "").tip("In fxmanifest.lua"), |ui| {
+                        w::text(ui, &mut form.description, "");
+                    });
+                });
                 // The light of the project's interiors.
                 if has_interior {
-                    ui.label("Ambient zone");
-                    match own_zone {
-                        Some(n) => {
-                            ui.label(RichText::new(format!("{n}, the project's own")).weak()).on_hover_text(
-                                "The project has an amv_zone file of its own: the export bakes none.",
-                            );
-                        }
-                        None => {
-                            ui.add(egui::TextEdit::singleline(&mut form.amv_zone).desired_width(60.0)).on_hover_text(
-                                "The number of the amv_zone file the export bakes for the project's interiors (without one \
-                                 they are lit as outdoors by day, caves too, and their metals are black). The game's own are \
-                                 0 to 182, and it loads those after them only up to the first one missing: 183 for the first \
-                                 resource on a server, 184 for the second...",
-                            );
-                        }
-                    }
-                    ui.end_row();
-                    ui.label("");
-                    let fill = ui.button("Fill the gaps").on_hover_text(format!(
-                        "Writes the resource {} in the resources folder, with an empty zone for each number from {} \
-                         to {}. The maps' own replace them, and none is missing whatever maps the server has. Keep \
-                         its name: it has to come before the maps' in the alphabet.",
-                        zones::FILLER,
-                        rf_editor::amv::FIRST_FREE_ZONE,
-                        zones::FILLED_TO
-                    ));
-                    if fill.clicked() {
-                        filled = Some(match Path::new(&form.folder).is_dir() {
-                            true => zones::write_filler(Path::new(&form.folder)).map(|to| {
-                                format!(
-                                    "Wrote {}: add `ensure {}` to server.cfg and restart the server",
-                                    to.display(),
-                                    zones::FILLER
-                                )
-                            }),
-                            false => Err("Choose the resources folder first".into()),
+                    w::section(ui, "export-interiors", "Interiors", "", true, false, |ui| {
+                        let tip = "The number of the amv_zone file the export bakes for the project's interiors \
+                                   (without one they are lit as outdoors by day, caves too, and their metals are \
+                                   black). The game's own are 0 to 182, and it loads those after them only up to the \
+                                   first one missing: 183 for the first resource on a server, 184 for the second...";
+                        w::prop(ui, Prop::new("Ambient zone", "").tip(tip), |ui| match own_zone {
+                            Some(n) => {
+                                w::value(ui, &format!("{n}, the project's own: the export bakes none"), false);
+                            }
+                            None => {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SP_XS;
+                                    let fill = w::secondary(ui, icon::STACK, "Fill the gaps").on_hover_text(format!(
+                                        "Writes the resource {} in the resources folder, with an empty zone for each \
+                                         number from {} to {}. The maps' own replace them, and none is missing \
+                                         whatever maps the server has. Keep its name: it has to come before the \
+                                         maps' in the alphabet.",
+                                        zones::FILLER,
+                                        rf_editor::amv::FIRST_FREE_ZONE,
+                                        zones::FILLED_TO
+                                    ));
+                                    if fill.clicked() {
+                                        filled = Some(match Path::new(&form.folder).is_dir() {
+                                            true => zones::write_filler(Path::new(&form.folder)).map(|to| {
+                                                format!(
+                                                    "Wrote {}: add `ensure {}` to server.cfg and restart the server",
+                                                    to.display(),
+                                                    zones::FILLER
+                                                )
+                                            }),
+                                            false => Err("Choose the resources folder first".into()),
+                                        });
+                                    }
+                                    w::text(ui, &mut form.amv_zone, "183");
+                                });
+                            }
                         });
+                        let tip = "The weather's fog and New Austin's dust go through walls. With this each room gets \
+                                   a time cycle of the resource's own, its usual one with the fog starting past the \
+                                   interior: it still shows outdoors, through the windows. The project's files stay \
+                                   as they are.";
+                        w::prop(ui, Prop::new("Keep the fog out", "").tip(tip), |ui| {
+                            w::switch(ui, &mut form.no_fog);
+                        });
+                    });
+                }
+                w::section(ui, "export-when", "When", "", true, false, |ui| {
+                    let mut on_save = project.export.get("onSave").is_some_and(|v| v == "true");
+                    let tip = "Every Save all exports too";
+                    w::prop(ui, Prop::new("Export on save", "").tip(tip), |ui| {
+                        if w::switch(ui, &mut on_save).changed() {
+                            on_save_to = Some(on_save);
+                        }
+                    });
+                });
+                // What it writes.
+                let target = Path::new(&form.folder).join(redm::safe_name(&form.resource));
+                let what = match files {
+                    0 => "fxmanifest.lua (the project has no files yet)".to_owned(),
+                    1 => "the project's file in stream/, and fxmanifest.lua".to_owned(),
+                    n => format!("the project's {n} files in stream/, and fxmanifest.lua"),
+                };
+                let text = format!(
+                    "Writes {what} to {}. An existing fxmanifest.lua is kept: only author, version, description and \
+                     what the map needs are updated in it.",
+                    target.display()
+                );
+                w::banner(ui, w::Tone::Neutral, icon::INFO, &text, None);
+                ui.add_space(theme::SP_M);
+                ui.horizontal(|ui| {
+                    let tip = "Which ytyps the project's ymaps need, in the project's folder";
+                    manifest = w::secondary(ui, icon::FILE_TEXT, "Generate _manifest.ymf").on_hover_text(tip).clicked();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        export = w::primary(ui, icon::EXPORT, "Export").on_hover_text("Ctrl+E").clicked();
+                    });
+                });
+            });
+        if let Some(on) = on_save_to
+            && let Some(p) = &mut editor.project
+        {
+            p.export.insert("onSave".into(), on.to_string());
+            let _ = editor.save_project_file();
+        }
+        match filled {
+            Some(Ok(text)) => {
+                self.tell(text.clone(), false);
+                self.toast = Some((text, false));
+            }
+            Some(Err(e)) => self.fail(e),
+            None => {}
+        }
+        if manifest {
+            self.generate_manifest(editor);
+        }
+        if export {
+            self.export(editor, settings, false);
+            // Started: the window has done its job.
+            if self.exporting.is_some() {
+                open = false;
+            }
+        }
+        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.export_open = false;
+            self.export_needs_folder = false;
+        }
+    }
+
+    /// The project's card: its name and file, and the ⋯ menu with New,
+    /// Open, Save all and Close.
+    fn header(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
+        let name = match &editor.project {
+            Some(p) => p.name(),
+            None => "No project".into(),
+        };
+        let note = match (&editor.project, editor.project.as_ref().and_then(|p| p.file.as_ref())) {
+            (_, Some(f)) => f.display().to_string(),
+            (Some(_), None) => "Not saved yet".into(),
+            (None, None) => "What's edited goes in a new project when it's saved".into(),
+        };
+        crate::ui::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                // The name and the file, then the ⋯ menu at the right (as tall as the text).
+                let text_w = ui.available_width() - theme::H_BUTTON - 8.0;
+                ui.allocate_ui_with_layout(egui::vec2(text_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.label(RichText::new(&name).font(theme::strong(theme::SIZE + 1.0)));
+                    ui.add(egui::Label::new(RichText::new(&note).small().color(theme::WEAK)).truncate())
+                        .on_hover_text(&note);
+                });
+                let more = crate::ui::icon_button(ui, icon::DOTS_THREE, "New, open, save or close the project");
+                egui::Popup::menu(&more).show(|ui| self.project_menu(ui, editor, settings));
+            });
+        });
+    }
+
+    /// The project card's ⋯ menu (the File menu has the same).
+    fn project_menu(&mut self, ui: &mut egui::Ui, editor: &mut Editor, settings: &mut Settings) {
+        use crate::commands::Cmd;
+        let item = |ui: &mut egui::Ui, cmd: Cmd, enabled: bool| {
+            let i = cmd.info();
+            crate::ui::menu_item(ui, enabled, i.label, i.keys).on_hover_text(i.tip).clicked()
+        };
+        let open = editor.project.is_some();
+        if item(ui, Cmd::NewProject, true) {
+            self.new_asking(editor, settings);
+        }
+        if item(ui, Cmd::OpenProject, true) {
+            self.open_dialog(editor, settings);
+        }
+        let recent = recent(settings);
+        ui.add_enabled_ui(!recent.is_empty(), |ui| {
+            ui.menu_button("Open recent", |ui| {
+                for file in recent.iter().take(10) {
+                    if ui.button(file_name(file)).on_hover_text(file.display().to_string()).clicked() {
+                        ui.close();
+                        self.open_asking(editor, settings, file.clone());
                     }
-                    ui.end_row();
-                    ui.label("Fog");
-                    ui.checkbox(&mut form.no_fog, "Keep it out of the interiors").on_hover_text(
-                        "The weather's fog and New Austin's dust go through walls. With this each room gets a time cycle of \
-                         the resource's own, its usual one with the fog starting past the interior: it still shows \
-                         outdoors, through the windows. The project's files stay as they are.",
-                    );
-                    ui.end_row();
                 }
             });
-            let mut on_save = project.export.get("onSave").is_some_and(|v| v == "true");
-            let on_save_changed = ui.checkbox(&mut on_save, "Export when saving").changed();
-            ui.label(
-                RichText::new(
-                    "The game files go to the stream folder. An existing fxmanifest.lua is kept: only author, version, \
-                     description and what the map needs are updated in it.",
-                )
-                .weak()
-                .small(),
-            );
-            let export = ui.button("Export").clicked();
-            if on_save_changed && let Some(p) = &mut editor.project {
-                p.export.insert("onSave".into(), on_save.to_string());
-                let _ = editor.save_project_file();
-            }
-            match filled {
-                Some(Ok(text)) => {
-                    self.status = Some(text.clone());
-                    self.toast = Some((text, false));
-                }
-                Some(Err(e)) => self.fail(e),
-                None => {}
-            }
-            if export {
-                self.export(editor, settings, false);
-            }
-            ui.separator();
-            if ui.button("Generate _manifest.ymf").on_hover_text("Which ytyps the project's ymaps need").clicked() {
-                let path = editor
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.dir())
-                    .map(|d| d.join("_manifest.ymf"))
-                    .or_else(|| rfd::FileDialog::new().set_file_name("_manifest.ymf").save_file());
-                if let Some(path) = path {
-                    self.report(editor.write_manifest(&path).map(|_| format!("Wrote {}", path.display())));
-                }
-            }
         });
+        ui.separator();
+        if item(ui, Cmd::SaveAll, true) {
+            self.save_all(editor, settings);
+        }
+        if item(ui, Cmd::CloseProject, open) {
+            self.close_asking(editor, settings);
+        }
+    }
+
+    /// File > Generate _manifest.ymf: which ytyps the project's ymaps need,
+    /// in the project's folder (or where the user says, with no project).
+    pub fn generate_manifest(&mut self, editor: &mut Editor) {
+        let path = editor
+            .project
+            .as_ref()
+            .and_then(|p| p.dir())
+            .map(|d| d.join("_manifest.ymf"))
+            .or_else(|| rfd::FileDialog::new().set_file_name("_manifest.ymf").save_file());
+        if let Some(path) = path {
+            let result = editor.write_manifest(&path).map(|_| format!("Wrote {}", path.display()));
+            self.toast = Some(match &result {
+                Ok(text) => (text.clone(), false),
+                Err(e) => (e.clone(), true),
+            });
+            self.report(result);
+        }
     }
 
     /// Exports the project's saved files (after saving them, unless this is
     /// the export that comes with saving).
     fn export(&mut self, editor: &mut Editor, settings: &mut Settings, after_save: bool) {
         let Some(form) = self.form(editor, settings).cloned() else {
-            self.status = Some("Make or open a project first".into());
+            self.tell("Make or open a project first", true);
             return;
         };
         if !after_save && editor.has_unsaved() {
@@ -1282,9 +1422,12 @@ impl ProjectPane {
             }
         }
         if !Path::new(&form.folder).is_dir() {
-            self.fail("Choose the folder to put the RedM resource in (Project pane, RedM resource)".into());
+            // The one thing an export can't guess: the Export window asks for it.
+            self.export_open = true;
+            self.export_needs_folder = true;
             return;
         }
+        self.export_needs_folder = false;
         let name = redm::safe_name(&form.resource);
         let resource = Path::new(&form.folder).join(&name);
         settings.set(RESOURCES_FOLDER, form.folder.clone());
@@ -1413,8 +1556,10 @@ impl ProjectPane {
                 stale.join(", ")
             ));
         } else if left_out.is_empty() {
-            self.status =
-                Some(format!("Exported {name}: add `ensure {name}` to server.cfg and restart the server{removed}"));
+            self.tell(
+                format!("Exported {name}: add `ensure {name}` to server.cfg and restart the server{removed}"),
+                false,
+            );
             let saved = self.toast.take().map(|(s, _)| format!("{s}, exported {name}"));
             self.toast = Some((saved.unwrap_or_else(|| format!("Exported {name}")) + &removed, false));
         } else {
@@ -1424,7 +1569,7 @@ impl ProjectPane {
 
     /// A failure: in the pane, and shown by the app.
     fn fail(&mut self, text: String) {
-        self.status = Some(text.clone());
+        self.tell(text.clone(), true);
         self.toast = Some((text, true));
     }
 }

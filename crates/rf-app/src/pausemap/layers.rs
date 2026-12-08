@@ -9,6 +9,7 @@ use rf_editor::pausemap::doc::children_of;
 use rf_editor::pausemap::project::{MapObject, object_name};
 
 use super::PauseMap;
+use crate::ui;
 use crate::theme::{self, icon};
 
 /// A layer being renamed.
@@ -51,32 +52,31 @@ impl Layers {
         }
         let objects = pm.objects(ed).to_vec();
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SP_XS;
             let any = !pm.selection.is_empty();
-            if ui.add_enabled(any, egui::Button::new(theme::icon_text(icon::FOLDER_PLUS, "Group"))).clicked()
+            let group = ui.add_enabled_ui(any, |ui| ui::action(ui, icon::FOLDER_PLUS, "Group", "Put the selected in a group (Ctrl+G)"));
+            if group.inner.clicked()
                 && let Some((d, sel)) = commands::group(&objects, &pm.selection)
             {
                 pm.edit(ed, "Group", d);
                 pm.select(sel);
             }
-            if ui
-                .add_enabled(any, egui::Button::new(theme::icon_text(icon::TRASH, "")))
-                .on_hover_text("Delete")
-                .clicked()
-            {
+            if ui.add_enabled_ui(any, |ui| ui::action(ui, icon::TRASH, "", "Delete (Del)")).inner.clicked() {
                 super::pane::delete(pm, ed);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Show all").clicked() {
+                if ui::small(ui, "Show all").on_hover_text("Every hidden layer shown again").clicked() {
                     pm.edit(ed, "Show all", commands::show_all(&objects));
                 }
-                if ui.small_button("Unlock all").clicked() {
+                if ui::small(ui, "Unlock all").on_hover_text("Every locked layer unlocked").clicked() {
                     pm.edit(ed, "Unlock all", commands::unlock_all(&objects));
                 }
             });
         });
-        ui.separator();
+        ui::separator(ui);
         if objects.is_empty() {
-            ui.label(egui::RichText::new("Nothing is drawn on the pause map yet. Draw in the Pause map tab, or import a Map Editor project there.").color(theme::WEAK));
+            let text = "Draw with the tools on the pause map's rail, or import a Map Editor project from its bar.";
+            ui::empty(ui, icon::STACK, "Nothing drawn yet", text);
             return;
         }
         pm.list_hover = None;
@@ -130,10 +130,10 @@ impl Layers {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), theme::ROW), Sense::click_and_drag());
         let painter = ui.painter().clone();
         if selected {
-            painter.rect_filled(rect, theme::RADIUS, theme::WIDGET);
+            painter.rect_filled(rect, theme::R_CONTROL, theme::WIDGET);
             painter.rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 2, theme::ACCENT);
         } else if resp.hovered() {
-            painter.rect_filled(rect, theme::RADIUS, theme::HOVER.gamma_multiply(0.6));
+            painter.rect_filled(rect, theme::R_CONTROL, theme::HOVER.gamma_multiply(0.6));
         }
         if resp.hovered() {
             pm.list_hover = Some(id.clone());
@@ -268,7 +268,7 @@ impl Layers {
                     painter.hline(rect.x_range(), rect.max.y, line);
                 }
                 Where::Into => {
-                    painter.rect_stroke(rect, theme::RADIUS, line, egui::StrokeKind::Inside);
+                    painter.rect_stroke(rect, theme::R_CONTROL, line, egui::StrokeKind::Inside);
                 }
             }
             self.drop = Some((id.clone(), place));

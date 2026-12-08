@@ -213,7 +213,6 @@ impl Objects {
         ui: &mut egui::Ui,
         gpu: &Gpu,
         game: &Arc<Game>,
-        editor: Option<&mut Editor>,
         tools: &mut Tools,
     ) {
         // The list again when the game data changes (a project's new archetypes).
@@ -238,10 +237,6 @@ impl Objects {
         let mut changed = false;
         egui::Panel::top("objects-header").show(ui, |ui| {
             ui.add_space(2.0);
-            if let Some(ed) = editor {
-                ui.horizontal(|ui| place_in_ui(ui, ed, "objects"));
-                ui.add_space(2.0);
-            }
             ui.horizontal(|ui| {
                 let filter_name = FILTERS.iter().find(|(k, _)| *k == self.filter).map_or("All", |(_, n)| n);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -421,57 +416,44 @@ fn details_ui(ui: &mut egui::Ui, game: &Game, chosen: Option<u32>) {
     }
 }
 
-/// Where placed objects go: one of the edited ymaps, as in the Project pane,
-/// or an interior placed in one of them (its entities are in its ytyp). On
-/// the map's toolbar too, and at the top of Objects: forgetting to choose it
-/// puts things in the wrong file.
-pub fn place_in_ui(ui: &mut egui::Ui, editor: &mut Editor, salt: &str) {
-    use crate::theme::{icon, icon_text};
+/// Where new things go: one of the edited ymaps (pinned in Project), or an
+/// interior placed in one of them (its entities are in its ytyp). The list
+/// under the status bar's and the tool options bar's "Into". Returns whether
+/// one was picked.
+pub fn into_list(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
+    use crate::theme::icon;
     let maps: Vec<(u32, String)> = editor.edited_maps().iter().map(|m| (m.name, m.file_name.clone())).collect();
     let interiors = editor.placed_interiors();
     if editor.place_interior.is_some_and(|i| !interiors.iter().any(|(id, _)| *id == i)) {
         editor.place_interior = None; // (deleted, or its ymap isn't edited any more)
     }
-    ui.label(RichText::new("Place in").weak());
+    crate::ui::caption(ui, "Where placed, pasted and painted things go");
     if maps.is_empty() {
-        ui.label(RichText::new("no ymap yet: make one in Project").color(ui.visuals().warn_fg_color));
-        return;
-    }
-    // The destination in the accent, to stand out; a warning without one.
-    let (glyph, name, colour) = match editor.place_destination() {
-        Some((name, true)) => (icon::HOUSE, name, crate::theme::ACCENT),
-        Some((name, false)) => (icon::MAP_TRIFOLD, format!("{name}.ymap"), crate::theme::ACCENT),
-        None => (icon::WARNING, "Choose a ymap".to_owned(), ui.visuals().warn_fg_color),
-    };
-    let mut shown = egui::text::LayoutJob::default();
-    let font = FontId::proportional(crate::theme::SIZE);
-    let format = egui::text::TextFormat { font_id: font, color: colour, ..Default::default() };
-    shown.append(glyph, 0.0, format.clone());
-    shown.append(&name, 6.0, format);
-    egui::ComboBox::from_id_salt(("place-in", salt))
-        .selected_text(shown)
-        .truncate()
-        .show_ui(ui, |ui| {
-            ui.set_min_width(240.0);
-            for (name, file) in &maps {
-                let chosen = editor.place_interior.is_none() && editor.target == Some(*name);
-                if ui.selectable_label(chosen, icon_text(icon::MAP_TRIFOLD, &format!("{file}.ymap"))).clicked() {
-                    editor.target = Some(*name);
-                    editor.place_interior = None;
-                }
-            }
-            for (id, name) in &interiors {
-                if ui.selectable_label(editor.place_interior == Some(*id), icon_text(icon::HOUSE, name)).clicked() {
-                    editor.target = Some(id.node);
-                    editor.place_interior = Some(*id);
-                }
-            }
-        })
-        .response
-        .on_hover_text(
-            "Where placed and pasted objects go: a ymap, or an interior (its objects are in its ytyp, \
-             each in the room it's in)",
+        ui.label(
+            RichText::new("No ymap in the project yet: make one in Project (New ymap)").color(crate::theme::WARN_TEXT),
         );
+        return false;
+    }
+    let mut picked = false;
+    for (name, file) in &maps {
+        let chosen = editor.place_interior.is_none() && editor.target == Some(*name);
+        if crate::ui::list_row(ui, chosen, icon::MAP_TRIFOLD, &format!("{file}.ymap"), "").clicked() {
+            editor.target = Some(*name);
+            editor.place_interior = None;
+            picked = true;
+        }
+    }
+    if !interiors.is_empty() {
+        crate::ui::caption(ui, "Interiors placed in them (their objects go in their ytyp, by room)");
+        for (id, name) in &interiors {
+            if crate::ui::list_row(ui, editor.place_interior == Some(*id), icon::HOUSE, name, "").clicked() {
+                editor.target = Some(id.node);
+                editor.place_interior = Some(*id);
+                picked = true;
+            }
+        }
+    }
+    picked
 }
 
 /// The pictures' size in pixels: twice the tile's (egui's linear filter then

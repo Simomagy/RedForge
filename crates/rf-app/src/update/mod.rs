@@ -248,31 +248,41 @@ impl Updater {
         };
         let b = egui::Button::new(RichText::new(text).font(theme::strong(theme::SIZE - 1.0)).color(theme::ON_ACCENT))
             .fill(theme::ACCENT)
-            .corner_radius(10);
+            .corner_radius(theme::R_CONTROL);
         if ui.add(b).on_hover_text("What's new, and the update").clicked() {
             self.open = true;
         }
     }
 
-    /// Help's entries.
-    pub fn help_menu(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
-        if ui.add(egui::Button::new(theme::icon_text(icon::ARROW_CIRCLE_UP, "Check for updates…"))).clicked() {
-            self.open = true;
-            self.check(ui.ctx(), true);
-            ui.close();
-        }
-        if ui.add(egui::Button::new(theme::icon_text(icon::SPARKLE, "What's new"))).clicked() {
-            let recent = changelog::parse(CHANGELOG).into_iter().take(6).collect();
-            self.whats_new = Some(("What's new in RedForge".into(), recent));
-            ui.close();
-        }
-        let mut on = self.enabled;
-        if ui.checkbox(&mut on, "Check for updates at start").changed() {
-            self.set_enabled(on, settings);
-        }
+    /// Help > Check for updates…: the update window, checking now.
+    pub fn check_now(&mut self, ctx: &egui::Context) {
+        self.open = true;
+        self.check(ctx, true);
     }
 
-    fn set_enabled(&mut self, on: bool, settings: &mut Settings) {
+    /// Help > What's new: the last versions' changes.
+    pub fn show_whats_new(&mut self) {
+        let recent = changelog::parse(CHANGELOG).into_iter().take(6).collect();
+        self.whats_new = Some(("What's new in RedForge".into(), recent));
+    }
+
+    /// Whether it checks at start (Preferences › Updates).
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// The version the user chose to skip, if any.
+    pub fn skipped(&self) -> Option<&str> {
+        self.skip.as_deref()
+    }
+
+    /// Offers the skipped version again.
+    pub fn forget_skipped(&mut self, settings: &mut Settings) {
+        self.skip = None;
+        settings.set(SKIP, "");
+    }
+
+    pub fn set_enabled(&mut self, on: bool, settings: &mut Settings) {
         self.enabled = on;
         settings.set(CHECK, if on { "true" } else { "false" });
         if on && self.next_check.is_none() {

@@ -325,11 +325,11 @@ fn row(ui: &mut egui::Ui, l: Look) -> egui::Response {
     }
     let painter = ui.painter();
     if l.selected {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::WIDGET);
+        painter.rect_filled(rect, CornerRadius::same(theme::R_CONTROL), theme::WIDGET);
         let bar = Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
         painter.rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
     } else if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::HOVER.gamma_multiply(0.6));
+        painter.rect_filled(rect, CornerRadius::same(theme::R_CONTROL), theme::HOVER.gamma_multiply(0.6));
     }
     let font = FontId::proportional(theme::SIZE);
     let small = FontId::proportional(theme::SIZE - 2.0);

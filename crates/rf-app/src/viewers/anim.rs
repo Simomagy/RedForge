@@ -22,6 +22,8 @@ use rf_render::{GpuModel, GpuTexture, ModelOptions, NoTextures, OrbitCamera, Pos
 
 use super::{Gpu, Job, status_ui};
 use crate::game::Game;
+use crate::theme::{self, icon};
+use crate::ui;
 
 /// The ped the C# plays clips on.
 pub(super) const DEFAULT_PED: &str = "mp_male";
@@ -253,43 +255,44 @@ impl AnimViewer {
         }
 
         let mut pick_ped = None;
-        egui::Panel::top(egui::Id::new(("anim-bar", &self.path))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let play = if self.playing {
-                    crate::theme::icon_text(crate::theme::icon::PAUSE, "Pause")
-                } else {
-                    crate::theme::icon_text(crate::theme::icon::PLAY, "Play")
-                };
-                if ui.button(play).clicked() {
-                    self.playing = !self.playing;
-                    if self.playing && !self.looping && self.time >= duration {
-                        self.time = 0.0;
+        let frame = egui::Frame::new().inner_margin(egui::Margin { bottom: theme::GAP, ..Default::default() });
+        let panel = egui::Panel::top(egui::Id::new(("anim-bar", &self.path))).frame(frame);
+        panel.show_separator_line(false).show(ui, |ui| {
+            ui::bar().show(ui, |ui| {
+                let size = egui::vec2(ui.available_width(), theme::H_FIELD + 4.0);
+                ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_size(size);
+                    ui.spacing_mut().item_spacing.x = theme::SP_S;
+                    let (glyph, tip) = if self.playing { (icon::PAUSE, "Pause") } else { (icon::PLAY, "Play") };
+                    if ui::bar_button(ui, glyph, "").on_hover_text(tip).clicked() {
+                        self.playing = !self.playing;
+                        if self.playing && !self.looping && self.time >= duration {
+                            self.time = 0.0;
+                        }
                     }
-                }
-                let mut t = self.time;
-                let slider = egui::Slider::new(&mut t, 0.0..=duration.max(0.001)).show_value(false);
-                if ui.add_sized([280.0, 18.0], slider).changed() {
-                    // Dragged: stay on that frame.
-                    self.playing = false;
-                    self.time = t;
-                }
-                ui.label(format!("{:.2} / {duration:.2} s", self.time.min(duration)));
-                ui.separator();
-                ui.add(egui::DragValue::new(&mut self.speed).range(0.05..=4.0).speed(0.01).prefix("Speed ×"));
-                ui.checkbox(&mut self.looping, "Loop");
-                ui.separator();
-                ui.label("Ped");
-                let current = self
-                    .ped_job
-                    .as_ref()
-                    .map(|(n, _)| n.as_str())
-                    .or(self.ped.as_ref().map(|p| p.name.as_str()))
-                    .unwrap_or("")
-                    .to_owned();
-                egui::ComboBox::from_id_salt(("anim-ped", &self.path)).width(240.0).selected_text(&current).show_ui(
-                    ui,
-                    |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.ped_filter).hint_text("Filter"));
+                    let mut t = f64::from(self.time);
+                    let width = (ui.available_width() * 0.3).clamp(120.0, 280.0);
+                    if theme::slider(ui, &mut t, 0.0..=f64::from(duration.max(0.001)), 0.0, width).changed() {
+                        // Dragged: stay on that frame.
+                        self.playing = false;
+                        self.time = t as f32;
+                    }
+                    let time = format!("{:.2} / {duration:.2} s", self.time.min(duration));
+                    ui.label(egui::RichText::new(time).monospace().size(theme::SIZE - 2.0).color(theme::SOFT));
+                    ui::divider(ui);
+                    ui::bar_number(ui, "Speed", &mut self.speed, 0.05..=4.0, "×", "How fast it plays");
+                    ui::switch_label(ui, &mut self.looping, "Loop");
+                    ui::divider(ui);
+                    ui::caption(ui, "Ped");
+                    let current = self
+                        .ped_job
+                        .as_ref()
+                        .map(|(n, _)| n.as_str())
+                        .or(self.ped.as_ref().map(|p| p.name.as_str()))
+                        .unwrap_or("")
+                        .to_owned();
+                    ui::combo_sized(ui, ("anim-ped", &self.path), current.as_str(), 170.0, |ui| {
+                        ui::search(ui, &mut self.ped_filter, "Filter");
                         let f = self.ped_filter.to_lowercase();
                         let names: Vec<&String> = peds.names().iter().filter(|n| n.contains(&f)).collect();
                         let row = ui.spacing().interact_size.y;
@@ -300,18 +303,11 @@ impl AnimViewer {
                                 }
                             }
                         });
-                    },
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(loaded.info(clip)).weak());
-                ui.separator();
-                if let Some((name, _)) = &self.ped_job {
-                    ui.spinner();
-                    ui.label(format!("Loading {name}…"));
-                } else {
-                    ui.label(&self.status);
-                }
+                    });
+                    if self.ped_job.is_some() {
+                        ui.spinner();
+                    }
+                });
             });
         });
         if let Some(name) = pick_ped
@@ -322,19 +318,24 @@ impl AnimViewer {
         }
 
         let mut pick_clip = None;
-        egui::Panel::left(egui::Id::new(("anim-clips", &self.path))).default_size(260.0).show(ui, |ui| {
-            ui.label(egui::RichText::new(&self.path).small().weak());
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter clips"));
-            ui.separator();
+        let frame = egui::Frame::new().inner_margin(egui::Margin { right: theme::GAP, ..Default::default() });
+        let panel = egui::Panel::left(egui::Id::new(("anim-clips", &self.path))).default_size(260.0).frame(frame);
+        panel.show_separator_line(false).show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(&self.path).size(theme::SIZE - 2.0).color(theme::WEAK)).truncate())
+                .on_hover_text(&self.path);
+            ui.add_space(theme::SP_XS);
+            ui::search(ui, &mut self.filter, "Filter clips");
+            ui.add_space(theme::SP_XS);
             let f = self.filter.to_lowercase();
             let shown: Vec<usize> =
                 (0..loaded.clips.len()).filter(|&i| clip_label(loaded.clip(i)).to_lowercase().contains(&f)).collect();
-            let row = ui.spacing().interact_size.y;
+            ui::caption(ui, &format!("Clips · {}", shown.len()));
+            let row = theme::ROW;
             egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row, shown.len(), |ui, range| {
                 for &i in &shown[range] {
                     let c = loaded.clip(i);
-                    let multi = if matches!(c.kind, ClipKind::Multi(_)) { " (multi)" } else { "" };
-                    if ui.selectable_label(i == self.selected, format!("{}{multi}", clip_label(c))).clicked() {
+                    let note = if matches!(c.kind, ClipKind::Multi(_)) { "multi" } else { "" };
+                    if ui::list_row(ui, i == self.selected, icon::FILM_STRIP, clip_label(c), note).clicked() {
                         pick_clip = Some(i);
                     }
                 }
@@ -351,7 +352,7 @@ impl AnimViewer {
         if let Some(p) = &mut self.ped {
             p.pose.apply_clip(clip, |h| loaded.anim(h), self.time, self.looping);
         }
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+        let view = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             viewport_ui(
                 ui,
                 gpu,
@@ -361,6 +362,27 @@ impl AnimViewer {
                 &mut self.texture_id,
                 self.ped.as_ref(),
             )
+        });
+        // What the clip is, or what's being done, at the view's bottom right.
+        let text = match &self.ped_job {
+            Some((name, _)) => format!("Loading {name}…"),
+            // A ped that couldn't load says so; else what the clip is.
+            None if self.status.starts_with("Can't") => self.status.clone(),
+            None => loaded.info(clip),
+        };
+        let rect = view.response.rect;
+        let gap = theme::GAP as f32;
+        let area = egui::Area::new(egui::Id::new(("anim-info", &self.path)))
+            .order(egui::Order::Middle)
+            .constrain_to(rect)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .interactable(false);
+        area.fixed_pos(rect.right_bottom() + egui::vec2(-gap, -gap)).show(ui.ctx(), |ui| {
+            ui::overlay().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.set_max_width(rect.width() - 2.0 * gap - 20.0);
+                let text = egui::RichText::new(text).size(theme::SIZE - 1.0).color(theme::SOFT);
+                ui.add(egui::Label::new(text).truncate());
+            });
         });
         if self.playing || self.ped_job.is_some() {
             ui.ctx().request_repaint();

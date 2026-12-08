@@ -32,11 +32,11 @@ This is RedForge 2, rewritten in Rust. What changed in each version is in the
   interiors, terrain, water, instanced trees and grass, lights, shadows, sky
   and weather, at any hour.
 - **Editing with undo**: select, move, rotate, scale, duplicate, copy, delete,
-  drop to the ground, edit every field in Properties; LOD links kept right.
+  drop to the ground, edit every field in the Inspector; LOD links kept right.
   Shortcuts for everything (F1 lists them).
 - **Placing**: every archetype of the game and of your mod, with 3D
   thumbnails; its model shows where a click will put it.
-- **Selection modes**: collisions, navmeshes, occluders, interiors' rooms and
+- **Layers**: collisions, navmeshes, occluders, interiors' rooms and
   portals, time cycle modifiers, ambient mask volumes, scenario points,
   lights and skeletons, to see and inspect.
 - **Projects**: `.rfproj` files (compatible with RedForge 1.x) hold your
@@ -85,8 +85,8 @@ Vulkan (Linux) or DirectX 12 / Vulkan (Windows).
 (nothing about you is sent). A new version shows what changed, and one click
 installs it and restarts, from the Windows installer, the AppImage or the
 .deb; the AUR packages update through the AUR, and the Flatpak and builds
-from source from the release's page. Turn the check off in **Help > Check for
-updates at start**.
+from source from the release's page. Turn the check off in **File > Preferences >
+Updates**.
 
 ## Getting started
 
@@ -97,14 +97,19 @@ updates at start**.
 2. Click **Open the world map**, or a town under it.
 3. Look around by dragging the mouse; WASD moves, R and F go up and down,
    Shift goes faster, the wheel sets the speed. "Go to…" jumps to a town.
-4. Right click (or click) to select; Q moves, E rotates; Properties edits.
-5. **New…** in the Project pane saves your work as an `.rfproj`; Ctrl+S saves its files.
-6. **RedM resource**, under the Project pane's files, exports the resource for
-   your server (add `ensure <name>` to `server.cfg`).
+4. Right click (or click) to select; Q moves, E rotates; the Inspector edits.
+5. **New…** on the start page (or File > New project…) saves your work as an
+   `.rfproj`; Ctrl+S saves its files.
+6. **Export** (Ctrl+E), at the top right or on the Project panel's card,
+   exports the resource for your server; the first time, it asks for the
+   resources folder (add `ensure <name>` to `server.cfg`).
 
-The middle of the menu bar switches between RedForge's editors: the **Map
+The middle of the title bar switches between RedForge's editors: the **Map
 editor** (the world map), the **Pause map** and the **Animation** editor
-(File > New animation starts one).
+(File > New animation starts one). **Project**, **Assets** and **Game Files**
+are on the left, the **Outliner** and the **Inspector** on the right: drag a
+panel's tab anywhere, or right-click it to open the panel in a window of its
+own (on another screen, say). View > Reset layout puts them back.
 
 ## Controls
 
@@ -113,68 +118,70 @@ editor** (the world map), the **Pause map** and the **Animation** editor
 | Drag, WASD, R / F, Shift, wheel | Look around, move, up / down, faster, speed |
 | Right click (or click) | Select; with Ctrl, add or remove |
 | Q, E, T, P | Move, rotate, scale, place; V back to selecting |
-| B | Brush: drag to paint grass, or trees and plants, Shift to erase them; [ and ] change its size (its options are in Properties) |
+| B | Brush: drag to paint grass, or trees and plants, Shift to erase them; [ and ] change its size (its options are on the bar over the map) |
 | `.` | Gizmo along the world's or the object's axes |
+| 1 … 0 | The layers: objects, lights, navmesh, collisions, interiors… |
 | Shift at the start of a gizmo drag | Drag copies (Alt during a drag: ten times slower) |
 | Ctrl+Shift+D | Copy the selection as far again as the last drag (the next fence of a row) |
 | Arrows, Page Up / Down | Move the selection a snap step, or 10 cm (Shift: ten) |
-| Delete, Ctrl+D, Ctrl+X, Ctrl+C, Ctrl+V | Delete, duplicate, cut, copy, paste (into the ymap chosen in Project, or the interior chosen under Place in) |
+| Delete, Ctrl+D, Ctrl+X, Ctrl+C, Ctrl+V | Delete, duplicate, cut, copy, paste (where **Into …** in the status bar says: a ymap, or an interior) |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S, Ctrl+O, Ctrl+E | Save the project's files, open a project, export the RedM resource |
 | Home | Look at the selection |
 | End | Drop the selection onto the ground, building or interior floor under it |
-| Ctrl+B | Edit the selection in Blender (also the map's **Blender** button) |
+| Ctrl+B | Edit the selection in Blender (also in the Inspector's header) |
 | Esc | Cancel a drag; clear the selection; leave the Place tool or the brush |
 | F1 | All the shortcuts |
 
-## Selection modes
+## Layers
 
-![Physics mode: the collisions, coloured by material](docs/images/physics.jpg)
+![The Collisions layer: the collisions, coloured by material](docs/images/physics.jpg)
 
-The menu at the start of the map's toolbar picks what you see and select.
-Every mode but Entity shows its helpers over the map; hover one for its name,
-select it for its fields in Properties.
+The tabs over the map (keys 1 to 0) pick what you see and select; those the
+map has no room for are under More. Every layer but Objects shows its
+helpers over the map; hover one for its name, select it for its fields in
+the Inspector. Each layer's tools are on the rail at the map's left.
 
-| Mode | Shows |
+| Layer | Shows |
 |---|---|
-| Entity | The map's entities (the default) |
-| Light | The entities' lights, picked by their reach |
-| Physics | The collisions around you, the world's and the entities', by material |
+| Objects | The map's entities (the default) |
+| Lights | The entities' lights, picked by their reach |
 | Navmesh | The navigation meshes around you: select polygons to edit their flags, or block them off so no path goes in or out; move them, or single vertices (N), with the gizmo, and draw on them to split, cut out and add |
-| Skeleton | The bones of the entities that have one |
-| Occlusion | The ymaps' box occluders and occlude models |
-| Interior Instance | The interiors' rooms, portals and time cycle modifiers |
-| Time Cycle Modifier | The ymaps' time cycle modifier boxes |
-| Ambient Mask Volume | The ambient mask volumes, which darken the ambient light inside buildings: switch them off, edit their falloffs, blending and flags, move, duplicate or delete them |
+| Collisions | The collisions around you, the world's and the entities', by material |
+| Interiors | The interiors' rooms, portals and time cycle modifiers |
+| Ambient volumes | The ambient mask volumes, which darken the ambient light inside buildings: switch them off, edit their falloffs, blending and flags, move, duplicate or delete them |
+| Occluders | The ymaps' box occluders and occlude models |
+| Time cycle boxes | The ymaps' time cycle modifier boxes |
 | Scenario | The scenario points around you |
+| Skeletons | The bones of the entities that have one |
 
 Navmesh polygons, occluders and ambient mask volumes can be edited (see
-their modes); the other helpers are there to see and inspect.
+their layers); the other helpers are there to see and inspect.
 
 ## Placing objects
 
-![Placing a barrel from the Objects pane](docs/images/place.jpg)
+![Placing a barrel from Assets](docs/images/place.jpg)
 
-Find the object in **Objects** (beside Properties): the search matches names
+Find the object in **Assets** (a tab beside Project): the search matches names
 and the ytyps they're in, and the list narrows to props, drawable
 dictionaries, fragments or interiors. Click it, and its model follows the
-mouse on the map; a click places it in the ymap chosen under **Place in**,
-on the map's toolbar (Q and E turn it, a right click stops). Place in also
+mouse on the map; a click places it where **Into …** says, on the tool's
+bar and in the status bar (Q and E turn it, a right click stops). Into also
 lists the interiors placed in your ymaps: what's placed or pasted (Ctrl+V)
 there goes in the interior, in the room it lands in, with the flags the
 game's interior objects have. The note by the mouse says where a click puts
 the object, and warns when that's a ymap but the point is inside one of your
-interiors. For objects already placed, **Move into interior** in
-Hierarchy's right click menu takes them out of their ymap and into an
-interior around, where they are; Properties offers to add the interior flags
-to the objects of your interiors that lack them.
+interiors. For objects already placed, **Move into interior** (in the
+Selection menu, or the Outliner's right click menu) takes them out of their
+ymap and into an interior around, where they are; the Inspector offers to add
+the interior flags to the objects of your interiors that lack them.
 
 ## Projects and RedM resources
 
 A project is your mod: the ymaps and ytyps you edit (editing anything of the
 game puts its ymap in the project) and the models, textures, collisions and
-ytyps you add, which replace the game's of the same name and show in Objects.
-The Project pane groups them by type; Save all (Ctrl+S) writes them next to
+ytyps you add, which replace the game's of the same name and show in Assets.
+Project groups them by type; Save all (Ctrl+S) writes them next to
 the `.rfproj` (keeping the previous version as `.bak`), and RedForge reopens
 the last project, and the world map where you left it, when it starts.
 Unsaved changes are autosaved every two minutes, and offered back if
@@ -183,10 +190,11 @@ Double-clicking an `.rfproj`, or dropping it on the window, opens it too (in
 the RedForge already open, if there's one); game files dropped on the window
 join the project, and their XML from Sollumz is converted first.
 
-**RedM resource** exports the project to `<resources folder>/<name>/`, with
-a `stream` folder and an `fxmanifest.lua` (an existing manifest keeps your
-edits), on demand or on every save. **Generate _manifest.ymf** lists the
-ytyps your ymaps need.
+**Export** writes the project to `<resources folder>/<name>/`, with a
+`stream` folder and an `fxmanifest.lua` (an existing manifest keeps your
+edits), on demand or on every save. **File > Export settings…** has the
+resource's name, folder, author and version, and **Generate _manifest.ymf**,
+which lists the ytyps your ymaps need.
 
 ## Blender
 
@@ -194,8 +202,9 @@ Install **RedForge for Blender** in Blender 5.3 or newer: Preferences > Get
 Extensions > Install from Disk, `blender/redforge_blender.zip` (in the
 installed RedForge's folder, or `/usr/share/redforge/blender` on Linux). It
 replaces the RedForge Bridge add-on and Sollumz RDR: disable those. While both
-run, the map's **Blender** button (Ctrl+B, or Edit > Edit in Blender; its dot
-is lit while a Blender is connected) sends the selection's models (as XML) and
+run, **Edit in Blender** (Ctrl+B, in the Selection menu or the Inspector's
+header; the status bar says Blender while one is connected) sends the
+selection's models (as XML) and
 their placements; the models Blender sends back go in the project's folder and
 show on the map, and moving objects in Blender moves them in RedForge.
 
@@ -214,8 +223,8 @@ game's.
 In Game Files, a file's or a folder's right click exports it into a folder of
 your choice: **Export as XML** (as Sollumz reads it, textures as DDS
 files next to it), **Extract** (as a RedM resource streams it) or **Extract
-uncompressed**. **Edit > Export selection** writes the selected objects'
-models as XML, with the textures they use.
+uncompressed**. **Selection > Export the models…** writes the selected
+objects' models as XML, with the textures they use.
 
 ## Command-line tool
 

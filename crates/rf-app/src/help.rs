@@ -8,8 +8,10 @@ use eframe::egui::{self, RichText};
 use crate::map::tools::Tools;
 use crate::theme::{self, icon};
 
-/// The shortcuts, by what they're for (the README's controls, and more).
-const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
+/// The keys that aren't commands' (those come from [`crate::commands`]):
+/// the map's and the tools', which work on what's under the mouse or
+/// selected.
+pub(crate) const GESTURES: [(&str, &[(&str, &str)]); 6] = [
     (
         "Map",
         &[
@@ -18,51 +20,90 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Shift, wheel", "Faster, speed"),
             ("Go to", "A town, or coordinates (x, y, z or vector3)"),
             ("Right click (or click)", "Select; with Ctrl, add or remove"),
-            ("Home, Alt+F", "Look at the selection"),
+            ("Alt+F", "Look at the selection, as Home"),
             ("Esc", "Cancel a drag, clear the selection, leave Place or the brush"),
         ],
     ),
     (
         "Tools",
         &[
+            ("1 … 0", "Layers: objects, lights, navmesh, collisions, interiors, then those in More"),
             ("V, Q, E, T, P", "Select, move, rotate, scale, place"),
             (".", "Gizmo along the world's or the object's axes"),
             ("Shift at the start of a drag", "Drag copies"),
             ("Alt during a drag", "Ten times slower, for precision"),
             ("Q / E while placing", "Turn what's placed (Shift: faster)"),
             ("Right click while placing", "Stop placing"),
-            ("B", "Brush: drag to paint grass, or trees and plants (Shift: erase them), its options in Properties"),
+            ("B", "Brush: drag to paint grass, or trees and plants (Shift: erase them)"),
             ("[ / ] with the brush", "Smaller, bigger brush"),
-            ("N in Navmesh mode", "Select vertices, or polygons again"),
+            ("N in the Navmesh layer", "Select vertices, or polygons again"),
             ("Enter, Backspace while drawing on it", "Close the outline, take the last corner back"),
         ],
     ),
+    ("Moving", &[("Arrows, Page Up / Down", "Move the selection a snap step (Shift: ten)")]),
     (
-        "Editing",
+        "Panels",
         &[
-            ("Ctrl+Z, Ctrl+Y", "Undo, redo"),
-            ("Ctrl+X, Ctrl+C, Ctrl+V", "Cut, copy, paste (into the ymap chosen in Project)"),
-            ("Ctrl+D, Del", "Duplicate, delete"),
-            ("End", "Drop the selection onto the ground or building under it"),
-            ("Ctrl+Shift+D", "Copy the selection as far again as the last drag"),
-            ("Arrows, Page Up / Down", "Move the selection a snap step (Shift: ten)"),
-            ("Ctrl+B", "Edit the selection in Blender (the RedForge for Blender add-on)"),
+            ("Drag a panel's tab", "Put it anywhere: beside the map, under another, with others as tabs"),
+            ("Right click a panel's tab", "Open it in a window of its own (on another screen too)"),
+            ("Close its window", "Back in the dock"),
+            ("View › Reset layout", "Every panel where it was at first"),
         ],
     ),
     (
-        "Project",
+        "Pause map",
         &[
-            ("Ctrl+S", "Save the project's files"),
-            ("Ctrl+O", "Open a project"),
-            ("Ctrl+E", "Export the RedM resource"),
-            ("Ctrl+Q", "Quit"),
-            ("F1", "These shortcuts"),
+            ("V, A, P, T, B, E, H", "Select, direct select, pen, label, building, eraser, hand"),
+            ("I", "A picture stamp"),
+            ("0", "The whole map"),
+            ("Ctrl+G, Ctrl+Shift+G", "Group, ungroup"),
+            ("Ctrl+L, Ctrl+Shift+H", "Lock, hide the selected"),
+        ],
+    ),
+    (
+        "Animation",
+        &[
+            ("Space", "Play, pause"),
+            ("Left / Right, Down / Up", "A frame back / on, the key before / after"),
+            ("G, R in the view", "Move, turn the bone (X, Y, Z keep to an axis)"),
+            ("I, Alt+I", "Insert, delete the bone's key"),
+            ("Alt+G, Alt+R", "Its location, rotation back at rest"),
         ],
     ),
 ];
 
-/// Help > Keyboard shortcuts (F1).
-pub fn shortcuts(ctx: &egui::Context, open: &mut bool) {
+/// Help > Keyboard shortcuts (F1): the map's and the tools' keys, then the
+/// commands' by menu (`commands`).
+pub fn shortcuts(ctx: &egui::Context, open: &mut bool, commands: &[(&str, Vec<(&str, &str)>)]) {
+    let groups: Vec<(&str, Vec<(&str, &str)>)> =
+        GESTURES.iter().map(|(g, keys)| (*g, keys.to_vec())).chain(commands.iter().cloned()).collect();
+    // Three columns as wide as the screen has room for, the lines wrapping
+    // in them (a long one would widen the window past the screen).
+    let screen = ctx.content_rect();
+    let gap = 24.0;
+    let width = (screen.width() - 100.0).clamp(480.0, 1320.0);
+    let column_w = ((width - 2.0 * gap) / 3.0).floor();
+    let key_w = (column_w * 0.4).floor();
+    let what_w = column_w - key_w - 12.0;
+    // The groups in order, a column filled up to a third of the lines.
+    let lines: usize = groups.iter().map(|(_, k)| k.len() + 2).sum();
+    // (indices into `groups`)
+    let mut columns: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut filled = 0;
+    for (i, (_, keys)) in groups.iter().enumerate() {
+        if filled >= lines.div_ceil(3) && columns.len() < 3 {
+            columns.push(Vec::new());
+            filled = 0;
+        }
+        filled += keys.len() + 2;
+        columns.last_mut().unwrap().push(i);
+    }
+    let text = |ui: &mut egui::Ui, w: f32, t: RichText| {
+        ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(w);
+            ui.add(egui::Label::new(t).wrap());
+        });
+    };
     egui::Window::new("Keyboard shortcuts")
         .open(open)
         .collapsible(false)
@@ -70,22 +111,36 @@ pub fn shortcuts(ctx: &egui::Context, open: &mut bool) {
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(theme::card(18))
         .show(ctx, |ui| {
-            for (i, (group, keys)) in SHORTCUTS.iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(8.0);
-                }
-                ui.label(RichText::new(*group).font(theme::strong(theme::SIZE)));
-                egui::Grid::new(("shortcuts", i)).num_columns(2).spacing([24.0, 4.0]).min_col_width(230.0).show(
-                    ui,
-                    |ui| {
-                        for (key, what) in keys.iter() {
-                            ui.label(RichText::new(*key).color(theme::ACCENT));
-                            ui.label(*what);
-                            ui.end_row();
-                        }
-                    },
-                );
-            }
+            ui.set_width(width);
+            // As tall as the lines, up to the screen's room (then it scrolls).
+            let room = (screen.height() - 160.0).max(200.0);
+            egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for column in &columns {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(column_w, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(column_w);
+                                for (i, (group, keys)) in column.iter().map(|&g| &groups[g]).enumerate() {
+                                    if i > 0 {
+                                        ui.add_space(8.0);
+                                    }
+                                    ui.label(RichText::new(*group).font(theme::strong(theme::SIZE)));
+                                    for (key, what) in keys {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 12.0;
+                                            text(ui, key_w, RichText::new(*key).color(theme::ACCENT));
+                                            text(ui, what_w, RichText::new(*what));
+                                        });
+                                    }
+                                }
+                            },
+                        );
+                    }
+                });
+            });
         });
 }
 
