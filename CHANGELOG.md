@@ -8,6 +8,18 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-09
+
+### Added
+- **Vertical sync** in Preferences › Viewport, from the next start. It is off
+  by default on Linux, where frames go out without waiting for the screen, at
+  twice its refresh rate at most.
+
+### Fixed
+- On Linux, RedForge stuttered while its window was shared or recorded (a
+  Discord stream, OBS), and only RedForge: each frame waited for the screen's
+  refresh, and the wait grew long while capturing (seen with KWin on NVIDIA).
+
 ## [2.11.0] - 2026-12-08
 
 ### Changed
@@ -936,7 +948,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.11.0...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.11.1...HEAD
+[2.11.1]: https://github.com/Simomagy/RedForge/compare/v2.11.0...v2.11.1
 [2.11.0]: https://github.com/Simomagy/RedForge/compare/v2.10.4...v2.11.0
 [2.10.4]: https://github.com/Simomagy/RedForge/compare/v2.10.3...v2.10.4
 [2.10.3]: https://github.com/Simomagy/RedForge/compare/v2.10.0...v2.10.3
