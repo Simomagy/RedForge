@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.11.2] - 2026-12-10
+
 ### Fixed
 
 - **Painted trees with low LODs**: trees, bushes and rocks painted with the
@@ -958,7 +960,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.11.1...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.11.2...HEAD
+[2.11.2]: https://github.com/Simomagy/RedForge/compare/v2.11.1...v2.11.2
 [2.11.1]: https://github.com/Simomagy/RedForge/compare/v2.11.0...v2.11.1
 [2.11.0]: https://github.com/Simomagy/RedForge/compare/v2.10.4...v2.11.0
 [2.10.4]: https://github.com/Simomagy/RedForge/compare/v2.10.3...v2.10.4
