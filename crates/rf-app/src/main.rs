@@ -19,6 +19,7 @@ mod loading;
 mod map;
 mod navmesh_props;
 mod objects;
+mod pacing;
 mod pausemap;
 mod project_pane;
 mod properties;
@@ -94,6 +95,7 @@ fn main() -> eframe::Result {
         ..WgpuSetupCreateNew::without_display_handle()
     };
     options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
+    options.wgpu_options.surface = pacing::surface(pacing::wanted(&settings::Settings::load()));
 
     eframe::run_native("RedForge", options, Box::new(|cc| Ok(Box::new(app::RedForgeApp::new(cc, project)))))
 }

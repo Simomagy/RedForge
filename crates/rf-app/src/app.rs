@@ -301,6 +301,8 @@ pub struct RedForgeApp {
     reopen_world: bool,
     /// Frames since the start, to look at the window's size once.
     frames: u32,
+    /// Vsync or not, and the frames' pace without it.
+    pacing: crate::pacing::Pacing,
     /// New versions: the check, the update window, What's new.
     update: crate::update::Updater,
     /// Every widget in a window (`REDFORGE_GALLERY=1`).
@@ -339,6 +341,7 @@ impl RedForgeApp {
             ctx,
         };
         let mut settings = Settings::load();
+        let pacing = crate::pacing::Pacing::new(crate::pacing::wanted(&settings));
         let folder = std::env::var("REDFORGE_GAME_DIR").ok().or_else(|| settings.get(GAME_FOLDER).map(str::to_owned));
         let auto = match (std::env::var("REDFORGE_OPEN"), std::env::var("REDFORGE_SCREENSHOT")) {
             (Ok(open), Ok(out)) => Some(AutoShot {
@@ -427,6 +430,7 @@ impl RedForgeApp {
             title: "RedForge".into(),
             reopen_world: false,
             frames: 0,
+            pacing,
             update,
             gallery: std::env::var_os("REDFORGE_GALLERY").map(|_| Default::default()),
             windows: Vec::new(),
@@ -1507,7 +1511,8 @@ impl eframe::App for RedForgeApp {
     /// Closing the window (its X, Alt+F4, File > Quit) asks first when files
     /// have unsaved changes, and waits for an export going on; here, as this runs when the window is minimised
     /// too.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.pacing.pace(ctx, frame);
         self.update.poll(ctx);
         self.update.still_running(self.project_pane.asking());
         if ctx.input(|i| i.viewport().close_requested())

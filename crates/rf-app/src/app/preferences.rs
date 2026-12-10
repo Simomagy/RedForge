@@ -80,6 +80,11 @@ const ROWS: &[(Category, &str, &str)] = &[
     (Category::Viewport, "Scripted maps", "The ymaps the game's scripts switch on and off (IPLs)"),
     (Category::Viewport, "Asset tile size", "How big the pictures in Assets are"),
     (
+        Category::Viewport,
+        "Vertical sync",
+        "Frames wait for the screen's refresh. Off (Linux's default), RedForge stays smooth while shared or recorded",
+    ),
+    (
         Category::Editing,
         "Field names",
         "The Inspector's names: readable (LOD distance), the game's (lodDist), or both, the game's under it",
@@ -280,7 +285,7 @@ impl RedForgeApp {
     fn viewport_prefs(&mut self, ui: &mut egui::Ui) {
         let p = &self.preferences;
         let (speed, stats, scripted) = (p.matches("Camera speed"), p.matches("Statistics"), p.matches("Scripted maps"));
-        let tiles = p.matches("Asset tile size");
+        let (tiles, vsync) = (p.matches("Asset tile size"), p.matches("Vertical sync"));
         if speed || stats || scripted {
             let mut editor = self.editor.take();
             match (self.world_view(), editor.as_mut()) {
@@ -324,6 +329,17 @@ impl RedForgeApp {
                         o.tile_size_changed = true;
                     }
                 });
+            });
+        }
+        if vsync {
+            row(ui, "Vertical sync", |ui| {
+                let mut on = crate::pacing::wanted(&self.settings);
+                if ui::switch(ui, &mut on).changed() {
+                    self.settings.set(crate::pacing::VSYNC, on.to_string());
+                }
+                if on != self.pacing.vsync() {
+                    ui.label(RichText::new("From the next start").color(theme::WEAK));
+                }
             });
         }
     }
