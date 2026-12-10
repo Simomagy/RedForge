@@ -3,7 +3,11 @@
 //! (`SetInstanceTransform`, `DeleteInstances`, `CreateInstances`), with the
 //! batch's population grid rebuilt as `RDR2EntityBatch.RebuildPopulationGrid`
 //! does before saving. A prop batch's box also grows to its instances (the
-//! C# keeps the old one).
+//! C# keeps the old one). A new prop batch is as the game's of its archetype
+//! ([`game_batch`]), and its `lodDist` follows its box.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use glam::{Mat4, Quat, Vec3};
 use rf_formats::formats::databag::{DataBag, Value};
@@ -153,20 +157,98 @@ pub fn duplicate(
     out
 }
 
-/// A new, empty prop batch of an archetype, as the game's are: what a
-/// `rage__fwPropInstanceListDef` of its tree ymaps has besides its instances.
-/// Its box starts at `at`, and grows to the instances.
+/// What the game's own batches of an archetype all have, whichever ymap
+/// they're in: a line of `data/rdr2/propbatches.txt`, which lists every
+/// archetype of the game's `<cell>__trees_<n>` ymaps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameBatch {
+    pub flags: u32,
+    /// How far its instances show (`InstanceLodDist`): not the archetype's
+    /// own `lodDist`, which is much shorter for most (an apple tree's is
+    /// 240 m, its batches' 600 m).
+    pub instance_lod_dist: f32,
+    /// The least and greatest scale (`ScaleRange`).
+    pub scale: [f32; 2],
+    pub pre_bake_collision: bool,
+}
+
+static GAME_BATCHES: &str = include_str!("../../../data/rdr2/propbatches.txt");
+
+/// The game's batches of an archetype, if it has any.
+pub fn game_batch(archetype: u32) -> Option<&'static GameBatch> {
+    static TABLE: OnceLock<HashMap<u32, GameBatch>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let line = |l: &str| {
+                let mut w = l.split_whitespace();
+                let name = rf_formats::hash::joaat(w.next()?);
+                let flags = u32::from_str_radix(w.next()?, 16).ok()?;
+                let mut number = || w.next()?.parse::<f32>().ok();
+                let (instance_lod_dist, scale) = (number()?, [number()?, number()?]);
+                let pre_bake_collision = w.next() != Some("nobake");
+                Some((name, GameBatch { flags, instance_lod_dist, scale, pre_bake_collision }))
+            };
+            GAME_BATCHES.lines().filter_map(line).collect()
+        })
+        .get(&archetype)
+}
+
+/// A prop batch's `lodDist` set from its box, as the game's are: its
+/// instances' distance from the edge of the batch, so from its centre that
+/// and the box's radius.
+fn fit_lod_dist(batch: &mut DataBag) {
+    let aabb = batch_bounds(batch);
+    let radius = (Vec3::from(aabb.max) - Vec3::from(aabb.min)).length() * 0.5;
+    batch.set_f32("lodDist", (batch.f32("InstanceLodDist") + radius).ceil());
+}
+
+/// Gives the map's prop batches the flags, instance distance and scale range
+/// the game's batches of their archetypes have, where they differ: those
+/// painted before the brush knew them (which showed their low LODs from near
+/// and went at the archetype's own `lodDist`). The game's are left as they
+/// are. Whether any changed.
+pub fn as_the_games(root: &mut DataBag) -> bool {
+    let mut changed = false;
+    for batch in batch_list_mut(root, false).into_iter().flatten().flatten() {
+        let Some(game) = game_batch(batch.hash("archetypeName")) else { continue };
+        let range = batch.vec4("ScaleRange");
+        if batch.u32("flags") == game.flags
+            && batch.f32("InstanceLodDist") == game.instance_lod_dist
+            && [range[0], range[1]] == game.scale
+        {
+            continue;
+        }
+        batch.set_u32("flags", game.flags);
+        batch.set_f32("InstanceLodDist", game.instance_lod_dist);
+        batch.set_vec4("ScaleRange", [game.scale[0], game.scale[1], game.scale[0], game.scale[0]]);
+        fit_lod_dist(batch);
+        changed = true;
+    }
+    changed
+}
+
+/// A new, empty prop batch of an archetype, as the game's of it are
+/// ([`game_batch`]): what a `rage__fwPropInstanceListDef` of its tree ymaps
+/// has besides its instances. An archetype the game has no batch of (an
+/// add-on's) shows as far as its own `lodDist`. Its box starts at `at`, and
+/// grows to the instances.
 fn new_prop_batch(archetype: u32, lod_dist: f32, at: Vec3) -> Option<DataBag> {
+    let game = game_batch(archetype).copied().unwrap_or(GameBatch {
+        flags: 1_572_864,
+        instance_lod_dist: lod_dist,
+        scale: [0.75, 1.25],
+        pre_bake_collision: true,
+    });
     let mut batch = Meta::create("rage__fwPropInstanceListDef")?;
     batch.set_hash("archetypeName", archetype);
-    batch.set_u32("flags", 1_572_864);
-    batch.set_f32("lodDist", lod_dist);
+    batch.set_u32("flags", game.flags);
+    batch.set_f32("lodDist", game.instance_lod_dist);
     batch.set_enum_value("lodLevel", -1);
     batch.set_enum_value("priorityLevel", -1);
-    batch.set_f32("InstanceLodDist", lod_dist);
-    batch.set_vec4("ScaleRange", [0.75, 1.25, 0.75, 0.75]);
+    batch.set_f32("InstanceLodDist", game.instance_lod_dist);
+    batch.set_vec4("ScaleRange", [game.scale[0], game.scale[1], game.scale[0], game.scale[0]]);
     batch.set_bool("EnableEntityPromotion", true);
-    batch.set_bool("PreBakeCollision", true);
+    batch.set_bool("PreBakeCollision", game.pre_bake_collision);
     let schema = rf_formats::formats::meta::rsc_schema();
     let mut aabb = schema.create(batch.class.field(BATCH_AABB)?.type_name)?;
     aabb.set_vec4(MIN, at.extend(0.0).to_array());
@@ -365,6 +447,7 @@ fn refit(root: &mut DataBag, batches: &[(bool, u32)], bounds: &dyn Fn(&DataBag) 
                 aabb.set_vec4(MIN, lo.extend(0.0).to_array());
                 aabb.set_vec4(MAX, hi.extend(0.0).to_array());
             }
+            fit_lod_dist(batch);
         }
         rebuild_population_grid(batch, &transforms, arch.radius);
     }
@@ -453,10 +536,39 @@ mod tests {
         assert_eq!(add(&mut map, tree, 240.0, &at(30.0), &bounds), Some((false, 0, 1)));
         assert_eq!(add(&mut map, tree + 1, 160.0, &at(0.0), &bounds), Some((false, 1, 0)));
         let b = batch(&map, false, 0).unwrap();
-        assert_eq!((b.hash("archetypeName"), b.f32("lodDist"), b.u32("flags")), (tree, 240.0, 1_572_864));
+        // As the game's apple trees: shown to 600 m, not the archetype's 240.
+        assert_eq!(game_batch(tree).map(|g| (g.flags, g.instance_lod_dist, g.scale)), Some((0, 600.0, [0.75, 1.25])));
+        assert_eq!((b.hash("archetypeName"), b.u32("flags"), b.f32("InstanceLodDist")), (tree, 0, 600.0));
+        assert_eq!(b.vec4("ScaleRange"), [0.75, 1.25, 0.75, 0.75]);
+        // An archetype the game has no batch of keeps its own distance.
+        let other = batch(&map, false, 1).unwrap();
+        assert_eq!((other.u32("flags"), other.f32("InstanceLodDist")), (1_572_864, 160.0));
         assert_eq!(placement(&map, (false, 0, 1)).unwrap().position, Vec3::new(30.0, 20.0, 3.0));
         // Its box holds both trees, with their own boxes.
         let aabb = batch_bounds(b);
         assert_eq!((aabb.min, aabb.max), ([9.0, 19.0, 2.0], [31.0, 21.0, 4.0]));
+        // The batch is streamed from its instances' distance past its edge.
+        assert_eq!(b.f32("lodDist"), 612.0);
+    }
+
+    #[test]
+    fn batches_painted_before_become_the_games() {
+        let tree = rf_formats::hash::joaat("p_tree_apple_01");
+        let bounds = |_: &DataBag| Some(Bounds { min: Vec3::splat(-1.0), max: Vec3::splat(1.0), radius: 1.7 });
+        let at = |x: f32| Placement { position: Vec3::new(x, 20.0, 3.0), ..Default::default() };
+        let mut map = Meta::create("CMapData").unwrap();
+        add(&mut map, tree, 240.0, &at(10.0), &bounds);
+        add(&mut map, tree, 240.0, &at(30.0), &bounds);
+        // As they are: nothing to change.
+        assert!(!as_the_games(&mut map));
+        // As the brush made them before.
+        let old = batch_list_mut(&mut map, false).unwrap()[0].as_mut().unwrap();
+        old.set_u32("flags", 1_572_864);
+        old.set_f32("lodDist", 240.0);
+        old.set_f32("InstanceLodDist", 240.0);
+        assert!(as_the_games(&mut map));
+        let b = batch(&map, false, 0).unwrap();
+        assert_eq!((b.u32("flags"), b.f32("InstanceLodDist"), b.f32("lodDist")), (0, 600.0, 612.0));
+        assert!(!as_the_games(&mut map));
     }
 }

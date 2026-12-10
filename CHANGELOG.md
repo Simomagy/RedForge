@@ -8,6 +8,16 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Painted trees with low LODs**: trees, bushes and rocks painted with the
+  brush (or put with Place) showed their low LODs from near and vanished a
+  short way off in game. Their batch got the model's own draw distance and
+  one set of flags for all, where the game's batches have their own for each
+  model (an apple tree is drawn to 600 m, not 240). New ones are now made as
+  the game's; those already in a project are put right when it's opened,
+  which leaves their ymaps to save and export again.
+
 ## [2.11.1] - 2026-12-09
 
 ### Added

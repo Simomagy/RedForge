@@ -698,7 +698,11 @@ impl Editor {
         let shown = path.display().to_string();
         let bytes = std::fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
         let mut header = Meta::read(&bytes).map_err(|e| format!("{shown}: {e}"))?;
-        let root = Arc::new(header.root.take().ok_or_else(|| format!("{shown}: no map data"))?);
+        let saved = Arc::new(header.root.take().ok_or_else(|| format!("{shown}: no map data"))?);
+        // Trees painted before the brush knew the game's values for their
+        // batches get them, which leaves the ymap to save.
+        let mut fixed = (*saved).clone();
+        let root = if batches::as_the_games(&mut fixed) { Arc::new(fixed) } else { saved.clone() };
         let file_name = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
         let name = self.hashes.ensure(&file_name);
         let doc = MapDoc {
@@ -708,7 +712,7 @@ impl Editor {
             header,
             root: root.clone(),
             original: None,
-            saved: Some(root.clone()),
+            saved: Some(saved),
             path: Some(path.to_owned()),
             exists: true,
             in_project: true,

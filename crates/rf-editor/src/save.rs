@@ -96,7 +96,12 @@ const ENTITY_FLAG_0X200: u32 = 0x200;
 
 /// Works out a `CMapData`'s extents and flags again from its contents, as the
 /// C# RedForge does before saving a ymap.
+///
+/// Its prop batches painted before the brush knew the game's values for them
+/// get those first ([`crate::batches::as_the_games`]): the streaming extents
+/// follow their instances' distance.
 pub fn update_map(map: &mut DataBag, archetypes: &HashMap<u32, Archetype>) {
+    crate::batches::as_the_games(map);
     let (entities, streaming) = extents(map, archetypes);
     map.set_vec3("entitiesExtentsMin", entities.min.into());
     map.set_vec3("entitiesExtentsMax", entities.max.into());
