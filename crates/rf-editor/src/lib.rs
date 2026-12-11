@@ -23,6 +23,7 @@ pub mod amv;
 pub mod amvzone;
 pub mod anim;
 pub mod autosave;
+pub mod bake_cache;
 pub mod batches;
 pub mod fog;
 pub mod grass;

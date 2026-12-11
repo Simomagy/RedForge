@@ -51,9 +51,10 @@ pub fn run(o: &Options, hashes: &HashIndex) -> Result<()> {
     if o.from.is_none() && o.guid.is_none() {
         // As an export does it: a probe a room, and with its ytyp given them.
         let mut room = |room: &str| eprintln!("drawing {room}");
-        let baked = probe::bake_interior(&interior, &files, &dictionaries, hashes, &Progress::default(), &mut room)
-            .map_err(anyhow::Error::msg)?
-            .context("the interior has no room with a size")?;
+        let baked =
+            probe::bake_interior(&interior, &files, &dictionaries, hashes, None, &Progress::default(), &mut room)
+                .map_err(anyhow::Error::msg)?
+                .context("the interior has no room with a size")?;
         for (name, data) in &baked.dictionaries {
             std::fs::write(dir.join(name), data)?;
             println!("{}", dir.join(name).display());

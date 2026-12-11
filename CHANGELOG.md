@@ -8,6 +8,16 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Fixed
+- **Interiors baked again at every export**: each export drew the reflection
+  probes and baked the ambient mask volumes of every interior again, minutes
+  for a big project, even when nothing about them had changed. What an export
+  bakes is now kept (in RedForge's cache folder, for 30 days from its last
+  use), and the next export takes it from there while the interior, its
+  models and textures, where it stands and the ground around it are the
+  same; the export's message says how many were. A new version of RedForge
+  bakes them once again.
+
 ## [2.11.2] - 2026-12-10
 
 ### Fixed

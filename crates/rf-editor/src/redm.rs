@@ -110,6 +110,9 @@ pub struct Exported {
     pub probes: usize,
     /// How many rooms got a time cycle without the fog outdoors ([`fog`]).
     pub rooms: usize,
+    /// How many of the probes and volumes were as an export before, and not
+    /// baked again.
+    pub reused: usize,
     /// What to tell of the interiors: those left without a volume or a probe,
     /// and what else their lighting lacks.
     pub notes: Vec<String>,
@@ -130,6 +133,9 @@ pub struct Request {
     pub zone: u32,
     /// Whether the fog outdoors is kept out of its interiors ([`fog`]).
     pub no_fog: bool,
+    /// Where the interiors' bakes are kept between exports
+    /// ([`crate::bake_cache`]); none, they're all baked again.
+    pub kept: Option<PathBuf>,
 }
 
 /// `ground` gives the terrain around the interiors, for their light;
@@ -139,7 +145,7 @@ pub struct Request {
 /// What takes long comes first, and can be stopped: nothing is written until
 /// it's all made.
 pub fn export(
-    Request { resource, files, info, before, zone, no_fog }: &Request,
+    Request { resource, files, info, before, zone, no_fog, kept }: &Request,
     hashes: &HashIndex,
     ground: &amv::GroundOf,
     generated: &[(String, Vec<u8>)],
@@ -174,7 +180,7 @@ pub fn export(
     // black by day: one is baked for each into zone `zone`, unless the project
     // has a zone of its own (a game zone edited doesn't count). And one with no
     // reflection probe has nothing of its own for them to reflect.
-    let mut baked = amv::bake_project(files, *zone, hashes, ground, progress);
+    let mut baked = amv::bake_project(files, *zone, hashes, ground, kept.as_deref(), progress);
     progress.go_on()?;
     // An interior with no reflection probe gets one a room: their textures, and
     // its ytyp goes out with them in its rooms (the project's file stays as it is).
@@ -223,6 +229,7 @@ pub fn export(
     }
     done.volumes = baked.volumes;
     done.probes = baked.probes;
+    done.reused = baked.reused;
     done.notes = baked.notes;
     done.rooms = rooms.rooms;
     done.notes.extend(rooms.notes.iter().cloned());
@@ -406,6 +413,7 @@ mod tests {
             before: before.to_vec(),
             zone,
             no_fog: false,
+            kept: None,
         };
         super::export(&request, &HashIndex::new(), &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default())
     }
@@ -545,6 +553,26 @@ mod tests {
         let again = export(&res, &all, &BTreeMap::new(), &done.written, 184).unwrap();
         assert_eq!((again.volumes, again.probes), (0, 1));
         assert_eq!(again.removed, [format!("{zone}.ymt"), format!("{zone}.ytd")]);
+
+        // Kept between exports: the second takes the volume and the probe as the
+        // first baked them; moved, the interior is baked again.
+        let kept = Some(dir.path().join("kept"));
+        let request = Request { resource: res.clone(), files: files.clone(), zone: 184, kept, ..Default::default() };
+        let run = || super::export(&request, &hashes, &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default());
+        let baked_files =
+            || baked.iter().map(|f| std::fs::read(res.join("stream").join(f)).unwrap()).collect::<Vec<_>>();
+        let first = run().unwrap();
+        assert_eq!((first.volumes, first.probes, first.reused), (1, 1, 0));
+        assert_eq!(std::fs::read_dir(dir.path().join("kept")).unwrap().count(), 2);
+        let made = baked_files();
+        let second = run().unwrap();
+        assert_eq!((second.volumes, second.probes, second.reused), (1, 1, 2));
+        assert!(baked_files() == made);
+        let mut map = Meta::read(&std::fs::read(&files[2]).unwrap()).unwrap();
+        let entities = map.root.as_mut().unwrap().bags_mut("entities").unwrap();
+        entities[0].as_mut().unwrap().set_vec3("position", [100.0, 210.0, 30.0]);
+        std::fs::write(&files[2], map.save().unwrap()).unwrap();
+        assert_eq!(run().unwrap().reused, 0);
     }
 
     #[test]

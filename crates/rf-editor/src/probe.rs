@@ -21,7 +21,7 @@
 //! project's texture dictionaries they have only the names of.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -40,6 +40,7 @@ use rf_formats::hash::HashIndex;
 use rf_formats::rsc8::{BlockMap, Rsc8Writer, read_resource};
 
 use crate::amv::{Mesh, Placed, is_proxy};
+use crate::bake_cache::{self, Key};
 use crate::lod;
 use crate::placement::{Placement, is_mlo_instance};
 use crate::progress::Progress;
@@ -329,6 +330,32 @@ impl Scene {
     /// The triangles alone, for what only needs to know where they are.
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// The hash of all that's drawn of it: where its triangles are, which
+    /// way their corners face, and their colours.
+    fn digest(&self) -> [u8; 32] {
+        let mut key = Key::new("scene");
+        key.triangles(&self.points);
+        for c in &self.corners {
+            key.points(&c.normals).floats(c.uvs.iter().flat_map(|uv| uv.to_array())).u32(c.material);
+        }
+        // An image many materials have, once.
+        let mut seen: HashMap<*const Image, u32> = HashMap::new();
+        for m in &self.materials {
+            key.u32(m.glass.into());
+            match &m.colour {
+                None => key.u32(u32::MAX),
+                Some(image) => match seen.get(&Arc::as_ptr(image)) {
+                    Some(n) => key.u32(*n),
+                    None => {
+                        seen.insert(Arc::as_ptr(image), seen.len() as u32);
+                        key.u32(image.width as u32).u32(image.height as u32).bytes(image.pixels.as_flattened())
+                    }
+                },
+            };
+        }
+        key.finish()
     }
 }
 
@@ -652,6 +679,8 @@ pub fn add_to_rooms(mlo: &mut DataBag, probes: Vec<(usize, DataBag)>) -> usize {
 pub struct Baked {
     pub probes: Vec<(usize, DataBag)>,
     pub dictionaries: Vec<(String, Vec<u8>)>,
+    /// How many of the rooms were taken from the bakes kept.
+    pub reused: usize,
 }
 
 /// Whether an interior has a probe in any of its rooms.
@@ -791,11 +820,15 @@ fn stand(scene: &Scene, placed: &Placement, min: Vec3, max: Vec3, levels: &[f32]
 /// nave the walls of its crypt, with no window. `room` is told each room's
 /// name as its turn comes. `None` with no model of it among `files`; the
 /// textures they name and haven't in them are looked for in `dictionaries`.
+///
+/// A room drawn before from the same place, with the same around it, is
+/// taken from the bakes kept in `kept` ([`bake_cache`]), if any.
 pub fn bake_interior(
     interior: &Placed,
     files: &HashMap<u32, PathBuf>,
     dictionaries: &[PathBuf],
     hashes: &HashIndex,
+    kept: Option<&Path>,
     progress: &Progress,
     room: &mut dyn FnMut(&str),
 ) -> Result<Option<Baked>, String> {
@@ -809,7 +842,8 @@ pub fn bake_interior(
     }
     let placed = Placement::of_entity(interior.instance);
     let names = crate::interior::room_names(interior.mlo);
-    let mut baked = Baked { probes: Vec::new(), dictionaries: Vec::new() };
+    let digest = kept.map(|_| scene.digest());
+    let mut baked = Baked { probes: Vec::new(), dictionaries: Vec::new(), reused: 0 };
     for (index, min, max) in rooms {
         if progress.stopped() {
             break;
@@ -819,13 +853,31 @@ pub fn bake_interior(
         let guid = crate::amv::uuid_for(interior.name(), index as u32);
         let name = texture_name(guid, interior.name());
         let Some(data) = probe_data(min, max, from - (min + max) * 0.5, guid) else { continue };
-        let mut drawn = draw(&scene, placed.position + placed.orientation * from, SIZES[0].0, progress);
+        let eye = placed.position + placed.orientation * from;
+        let mut key = Key::new("probe");
+        key.bytes(&digest.unwrap_or_default()).points([&eye]).u32(name).u32(SIZES[0].0);
+        let key = key.finish();
+        if let Some(files) = bake_cache::take(kept, &key).and_then(|d| bake_cache::unpack(&d)) {
+            baked.dictionaries.extend(files);
+            baked.probes.push((index, data));
+            baked.reused += 1;
+            continue;
+        }
+        let mut drawn = draw(&scene, eye, SIZES[0].0, progress);
+        if progress.stopped() {
+            break;
+        }
+        let mut files = Vec::new();
         for (size, suffix) in SIZES {
             while drawn.size > size {
                 drawn = drawn.halved();
             }
-            baked.dictionaries.push((format!("{name}{suffix}.ytd"), dictionary(drawn.textures(name))));
+            files.push((format!("{name}{suffix}.ytd"), dictionary(drawn.textures(name))));
         }
+        if kept.is_some() {
+            bake_cache::keep(kept, &key, &bake_cache::pack(&files));
+        }
+        baked.dictionaries.extend(files);
         baked.probes.push((index, data));
     }
     Ok(Some(baked))

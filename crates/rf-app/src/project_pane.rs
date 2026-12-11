@@ -1477,7 +1477,10 @@ impl ProjectPane {
         let file_name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let missing = missing.iter().map(file_name).collect();
         let stale = files.iter().filter(|f| self.unsaved_animations.contains(f)).map(file_name).collect();
-        let job = editor.export_job(redm::Request { resource, files, info, before, zone, no_fog });
+        // The interiors' probes and volumes, kept between exports: each is
+        // baked again only when what it's made of changes.
+        let kept = dirs::cache_dir().map(|d| d.join("RedForge").join("Bakes"));
+        let job = editor.export_job(redm::Request { resource, files, info, before, zone, no_fog, kept });
         self.exporting = Some(Exporting::start(job, name, form.folder.into(), missing, stale));
     }
 
@@ -1513,6 +1516,12 @@ impl ProjectPane {
             0 => removed,
             1 => format!("{removed}; drew a reflection probe for a room"),
             n => format!("{removed}; drew reflection probes for {n} rooms"),
+        };
+        let removed = match (done.reused, done.volumes + done.probes) {
+            (0, _) => removed,
+            (1, 1) => format!("{removed} (unchanged since an export before: as baked then)"),
+            (n, all) if n == all => format!("{removed} (all unchanged since an export before: as baked then)"),
+            (n, _) => format!("{removed} ({n} of them unchanged since an export before: as baked then)"),
         };
         let removed = match done.rooms {
             0 => removed,

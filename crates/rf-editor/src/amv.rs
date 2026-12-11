@@ -34,6 +34,7 @@ use rf_formats::formats::ytd::{
 use rf_formats::hash::{HashIndex, joaat};
 use rf_formats::rsc8::{BlockMap, Rsc8Writer};
 
+use crate::bake_cache::{self, Key};
 use crate::interior::{self, Lighting};
 use crate::lod;
 use crate::placement::{Placement, is_mlo_instance};
@@ -549,6 +550,30 @@ fn unit(mut h: u32) -> f32 {
 const CHANNELS: [[usize; 3]; 2] = [[0, 1, 2], [3, 4, 5]];
 
 impl Baked {
+    /// As kept between exports ([`bake_cache`]): the cells, then the values.
+    fn pack(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + self.values.len() * 24);
+        for n in self.cells {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        for v in self.values.iter().flatten() {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    /// What [`Self::pack`] made; `None` if it isn't whole.
+    fn unpack(data: &[u8]) -> Option<Self> {
+        let (cells, rest) = data.split_first_chunk::<12>()?;
+        let cells: [u32; 3] = std::array::from_fn(|i| u32::from_le_bytes(cells[4 * i..4 * i + 4].try_into().unwrap()));
+        let count = cells.iter().try_fold(1usize, |n, c| n.checked_mul(*c as usize))?;
+        if rest.len() != count.checked_mul(24)? {
+            return None;
+        }
+        let floats: Vec<f32> = rest.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        Some(Self { cells, values: floats.as_chunks::<6>().0.to_vec() })
+    }
+
     /// The volume's two textures, `<uuid>_0` and `<uuid>_1`, as the game
     /// stores them: 3D, a slice a layer of cells going up.
     pub fn textures(&self, uuid: u64) -> [Texture; 2] {
@@ -810,6 +835,9 @@ pub struct ProjectBake {
     /// Interiors left without a volume or a probe, and why; what else an
     /// interior's lighting lacks.
     pub notes: Vec<String>,
+    /// How many of the bakes (a room's probe, an interior's volume) were the
+    /// same as an export's before, and taken from the bakes kept.
+    pub reused: usize,
 }
 
 /// What [`Lighting`] found, in words.
@@ -866,15 +894,18 @@ impl Work {
 ///   since a game zone edited (0 to [`LAST_GAME_ZONE`]) is about the game's
 ///   buildings.
 ///
-/// `ground` gives the terrain's triangles around a box. Asked to stop, it
-/// returns what it had so far.
+/// `ground` gives the terrain's triangles around a box. What was baked before
+/// from the same is taken from the bakes kept in `kept` ([`bake_cache`]), if
+/// any. Asked to stop, it returns what it had so far.
 pub fn bake_project(
     files: &[PathBuf],
     number: u32,
     hashes: &HashIndex,
     ground: &GroundOf,
+    kept: Option<&Path>,
     progress: &Progress,
 ) -> ProjectBake {
+    bake_cache::tidy(kept);
     let of_kind =
         |ext: &'static str| files.iter().filter(move |f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)));
     let read = |f: &PathBuf| Some((f.clone(), Meta::read(&std::fs::read(f).ok()?).ok()?.root?));
@@ -902,10 +933,11 @@ pub fn bake_project(
             return out;
         }
         let mut room = |room: &str| work.step(progress, format!("Reflections of {name}: {room}"), PROBE_WORK);
-        match crate::probe::bake_interior(interior, &models, &dictionaries, hashes, progress, &mut room) {
+        match crate::probe::bake_interior(interior, &models, &dictionaries, hashes, kept, progress, &mut room) {
             Ok(Some(baked)) => {
                 probes.insert(interior.name(), baked.probes);
                 out.textures.extend(baked.dictionaries);
+                out.reused += baked.reused;
             }
             Ok(None) => out.notes.push(format!("{name}: no reflection probe, none of its models is in the project")),
             Err(e) => out.notes.push(format!("{name}: no reflection probe ({e})")),
@@ -968,8 +1000,30 @@ pub fn bake_project(
         for other in (0..shells.len()).filter(|o| *o != index).filter_map(|o| shells[o].as_ref().ok()) {
             triangles.extend(other.iter().filter(near));
         }
-        let ground = Mesh::new(ground(min - AROUND, max + AROUND));
-        let baked = bake(&volume, &Mesh::new(triangles), &ground, &Settings::default(), progress);
+        let ground = ground(min - AROUND, max + AROUND);
+        let key = {
+            let mut key = Key::new("volume");
+            let Volume { centre, half, heading, cells } = volume;
+            key.points([&centre, &half]).floats([heading]);
+            cells.iter().fold(&mut key, |k, n| k.u32(*n)).triangles(&triangles).triangles(&ground);
+            key.finish()
+        };
+        let baked = match bake_cache::take(kept, &key).and_then(|d| Baked::unpack(&d)) {
+            Some(baked) => {
+                out.reused += 1;
+                baked
+            }
+            None => {
+                let baked = bake(&volume, &Mesh::new(triangles), &Mesh::new(ground), &Settings::default(), progress);
+                if progress.stopped() {
+                    return out;
+                }
+                if kept.is_some() {
+                    bake_cache::keep(kept, &key, &baked.pack());
+                }
+                baked
+            }
+        };
         items.push(item);
         textures.extend(baked.textures(uuid));
     }

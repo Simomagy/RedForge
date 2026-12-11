@@ -62,7 +62,8 @@ pub fn run_project(fs: Rpf8FileSystem, strings: HashIndex, project: &Path, zone:
     }
     let files: Vec<PathBuf> = ed.project_entries().into_iter().filter_map(|e| e.path).collect();
     let terrain = ed.terrain();
-    let baked = amv::bake_project(&files, zone, ed.hashes(), &|lo, hi| terrain.triangles(lo, hi), &Progress::default());
+    let baked =
+        amv::bake_project(&files, zone, ed.hashes(), &|lo, hi| terrain.triangles(lo, hi), None, &Progress::default());
     for note in &baked.notes {
         println!("{note}");
     }

@@ -4042,6 +4042,7 @@ dependencies = [
  "rf-world",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "texture2ddecoder",
  "ttf-parser",
