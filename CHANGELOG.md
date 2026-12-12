@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-12
+
 ### Changed
 - **The map looks closer to the game**:
   - The image is encoded for the screen as the game's is. It was darker and
@@ -1005,7 +1007,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.11.3...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.0...HEAD
+[2.12.0]: https://github.com/Simomagy/RedForge/compare/v2.11.3...v2.12.0
 [2.11.3]: https://github.com/Simomagy/RedForge/compare/v2.11.2...v2.11.3
 [2.11.2]: https://github.com/Simomagy/RedForge/compare/v2.11.1...v2.11.2
 [2.11.1]: https://github.com/Simomagy/RedForge/compare/v2.11.0...v2.11.1
