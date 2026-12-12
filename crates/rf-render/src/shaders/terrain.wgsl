@@ -186,5 +186,5 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> GBufferOut {
         c = i.colour0.rgb;
     }
     let s = Surface(c, normal, 1.0 - saturate(p.g), 0.0, 1.0, 0.0, 0.0);
-    return gbuffer_out(s, vec4<f32>(1.0), i.id, i.clip);
+    return gbuffer_solid(s, i.id, i.clip);
 }

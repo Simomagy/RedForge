@@ -5,8 +5,9 @@
 //! - [`GpuTexture`]: a game texture, every format and mip.
 //! - [`GpuModel`]: a drawable's geometries and materials by LOD.
 //! - [`Renderer`]: draws models into [`RenderTargets`], deferred: a G-buffer
-//!   lit by the sun (with cascaded shadows, [`Cascades`]) and the sky, then
-//!   tonemapped to 8-bit sRGB that egui shows directly.
+//!   lit by the sun (with cascaded shadows, [`Cascades`]), the sky and the
+//!   map's lights (the nearest with shadows), then tonemapped to 8-bit sRGB
+//!   that egui shows directly.
 //! - [`Pose`]: a skeleton posed by a clip, which [`Renderer::render_posed`]
 //!   skins models with.
 
@@ -15,6 +16,7 @@ pub mod assets;
 mod camera;
 mod context;
 mod helpers;
+mod light_shadows;
 pub mod mesh;
 pub mod model;
 mod outline;
@@ -30,16 +32,17 @@ pub use anim::Pose;
 pub use camera::{CameraView, FlyCamera, Frustum, OrbitCamera, Ray};
 pub use context::{GpuContext, wanted_features};
 pub use helpers::{HelperBatch, HelperMesh, HelperVertex};
+pub use light_shadows::MAX_SHADOWED_LIGHTS;
 pub use model::{
-    AlphaMode, DecalMode, GpuModel, MaterialDesc, ModelOptions, NoTextures, SkeletonBone, Slot, TerrainDesc,
-    TextureSource, WaterDesc, WaterParams,
+    AlphaMode, CableParams, DecalMode, GpuModel, MaterialDesc, ModelOptions, NoTextures, SkeletonBone, Slot,
+    TerrainDesc, TextureSource, WaterDesc, WaterParams,
 };
 pub use outline::MAX_OUTLINES;
 pub use post::{Post, PostSettings, PostTargets, Tonemap};
 pub use preview::{PreviewMode, PreviewTarget, TexturePreview};
 pub use renderer::{
-    DebugView, DrawBatch, GpuMaterial, Instance, Light, LightKind, MaterialKind, Outline, Pick, PickRequest,
-    PosedModel, RenderStats, Renderer, Scene, ViewSettings,
+    DebugView, DrawBatch, GpuMaterial, Instance, Light, LightKind, LightShadow, MaterialKind, Outline, Pick,
+    PickRequest, PosedModel, RenderStats, Renderer, Scene, ViewSettings,
 };
 pub use shadows::{CASCADES, Cascade, Cascades};
 pub use sky::{Sky, SkyLights, SkyTargets};

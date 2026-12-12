@@ -69,10 +69,11 @@ struct Surface {
 };
 
 // The G-buffer, and for picking the drawn instance's id (0 for nothing) with
-// the depth's bits. Each target's alpha is how much of it a decal covers,
-// except the params': there it's the translucency (decals leave it alone). The
-// C#'s params and irradiance targets are one here: smoothness, metalness and
-// emission (RDR2's materials have no occlusion and no second ambient channel).
+// the depth's bits. A decal's alphas are how much of each target it covers
+// (it writes no alpha); a surface's are its ambient occlusion in the albedo's
+// and its translucency in the params'. The C#'s params and irradiance targets
+// are one here: smoothness, metalness and emission (RDR2's materials have no
+// second ambient channel).
 struct GBufferOut {
     @location(0) albedo: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -87,6 +88,11 @@ fn gbuffer_out(s: Surface, alphas: vec4<f32>, id: u32, frag: vec4<f32>) -> GBuff
         vec4<f32>(s.smoothness, s.metal, s.emissive, alphas.z),
         vec2<u32>(id, bitcast<u32>(frag.z)),
     );
+}
+
+// A surface that covers what's under it.
+fn gbuffer_solid(s: Surface, id: u32, frag: vec4<f32>) -> GBufferOut {
+    return gbuffer_out(s, vec4<f32>(s.ao, 1.0, s.translucency, 1.0), id, frag);
 }
 
 // A tangent-space normal map value applied to a surface, as RedForge's

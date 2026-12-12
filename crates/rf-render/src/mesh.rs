@@ -169,7 +169,10 @@ pub struct GpuMesh {
     pub skin: Option<wgpu::Buffer>,
     pub indices: wgpu::Buffer,
     pub index_count: u32,
-    pub lines: bool,
+    /// A wire of the "cable" shader (its geometry is read as lines, as the
+    /// C# drew it): triangles whose vertices are on the wire's centreline,
+    /// widened by the cable pipeline's vertex shader.
+    pub cable: bool,
     /// Local-space bounds.
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -292,7 +295,7 @@ impl GpuMesh {
             skin,
             indices: ib,
             index_count,
-            lines: g.topology == Topology::LineList,
+            cable: g.topology == Topology::LineList,
             min,
             max,
         })

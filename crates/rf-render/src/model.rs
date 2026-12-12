@@ -117,6 +117,40 @@ pub struct MaterialDesc<'a> {
     pub additive: bool,
     /// How much light shines through it from behind (leaves, grass).
     pub translucency: f32,
+    /// For the "cable" shader: how its ribbon is drawn.
+    pub cable: Option<CableParams>,
+}
+
+/// The "cable" shader's constants. Its geometry is the wire's centreline,
+/// each point twice (one vertex a side), which the vertex shader widens to
+/// the wire's radius on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CableParams {
+    /// Times each vertex's radius ("radiusscale").
+    pub radius_scale: f32,
+    /// How fast a wire thinner than a pixel fades ("fadeexponent").
+    pub fade_exponent: f32,
+    /// The colours blended by the vertex alpha ("cablediffuse",
+    /// "cablediffuse2"): black on almost every wire.
+    pub diffuse: [f32; 3],
+    pub diffuse2: [f32; 3],
+    /// How much of the sky's light it takes ("cableambient").
+    pub ambient: f32,
+    /// How much it glows with its colour ("cableemissive").
+    pub emissive: f32,
+}
+
+impl Default for CableParams {
+    fn default() -> Self {
+        Self {
+            radius_scale: 1.0,
+            fade_exponent: 1.0,
+            diffuse: [0.0; 3],
+            diffuse2: [0.0; 3],
+            ambient: 0.1,
+            emissive: 0.0,
+        }
+    }
 }
 
 /// What a normal map holds.
@@ -142,6 +176,13 @@ pub enum MaterialMap {
     /// Peds' and horses': how soft the skin is in red (not metalness), roughness
     /// in green.
     Skin,
+    /// Grass ("grass_batch"...): how little light goes through in red (not
+    /// metalness), roughness in green, and in blue where the instance's colour
+    /// tints the diffuse.
+    Grass,
+    /// Leaves ("trees_standard"...): red and green as grass's, and in blue the
+    /// ambient occlusion (times the vertex colour's alpha).
+    Leaves,
 }
 
 /// The constants of the terrain shaders ("terrain_uber_4lyr"...), as the C#
@@ -249,8 +290,9 @@ impl<'a> TerrainDesc<'a> {
 
 /// When the night-only glows are on (the hours RDR2's window lights use).
 const NIGHT_HOURS: [f32; 2] = [21.0, 7.0];
-/// How much light leaves and grass let through from behind.
-const FOLIAGE_TRANSLUCENCY: f32 = 0.5;
+/// How much light leaves and grass let through from behind, where their
+/// material map lets all of it.
+const FOLIAGE_TRANSLUCENCY: f32 = 0.75;
 
 mod names {
     pub const BUMPINESS: u32 = 0xf6712b81;
@@ -292,9 +334,16 @@ mod names {
         0x15c42150, // ped_standard_wrinkle
     ];
     pub const ON_OFF_TIMES: u32 = 0x26fba7b2;
+    pub const CABLE: u32 = 0x01605013;
+    pub const RADIUS_SCALE: u32 = 0x6b1c4332;
+    pub const FADE_EXPONENT: u32 = 0x25990c39;
+    pub const CABLE_DIFFUSE: u32 = 0x5df8ecde;
+    pub const CABLE_DIFFUSE2: u32 = 0xf46b1c9c;
+    pub const CABLE_AMBIENT: u32 = 0xbaf88f75;
+    pub const CABLE_EMISSIVE: u32 = 0x81afcc17;
     pub const NIGHT_ONLY: u32 = 0xc0b0dda1;
 
-    pub const FOLIAGE: &[u32] = &[
+    pub const GRASS: &[u32] = &[
         0x10d73576, // grass_batch
         0xf30936d2, // grass_batch_filler
         0x4fc70b35, // grass_batch_floating_veg
@@ -307,6 +356,8 @@ mod names {
         0x6e5234a1, // grass_imposter_slod
         0xf8005cb7, // grass_long
         0x4790f50d, // grass_short
+    ];
+    pub const TREES: &[u32] = &[
         0x5791780f, // trees
         0xa157712e, // trees_lod
         0x6fc19de0, // trees_lod2
@@ -506,6 +557,7 @@ impl<'a> MaterialDesc<'a> {
             ..Default::default()
         };
         let layered = two_layer.is_some();
+        let mut cable = (name == names::CABLE).then(CableParams::default);
         let params = shader.parameters.as_ref().and_then(|p| p.params.as_deref()).unwrap_or(&[]);
         let mut t: [Option<&ShaderTexture>; 7] = [None; 7];
         let (diffuse, normal, material) = (Slot::Diffuse as usize, Slot::Normal as usize, Slot::Material as usize);
@@ -582,6 +634,18 @@ impl<'a> MaterialDesc<'a> {
                         d.emissive_hours = Some(NIGHT_HOURS)
                     }
                     names::DIRT_DECAL_MASK => d.decal_masks = p.vector,
+                    h if cable.is_some() => {
+                        let (c, v) = (cable.as_mut().unwrap(), p.vector);
+                        match h {
+                            names::RADIUS_SCALE => c.radius_scale = v[0],
+                            names::FADE_EXPONENT => c.fade_exponent = v[0],
+                            names::CABLE_DIFFUSE => c.diffuse = [v[0], v[1], v[2]],
+                            names::CABLE_DIFFUSE2 => c.diffuse2 = [v[0], v[1], v[2]],
+                            names::CABLE_AMBIENT => c.ambient = v[0],
+                            names::CABLE_EMISSIVE => c.emissive = v[0],
+                            _ => {}
+                        }
+                    }
                     h => {
                         if let Some(i) = names::DECAL_OPACITY.iter().position(|&o| o == h) {
                             d.decal_masks[i] = p.vector[0];
@@ -591,7 +655,12 @@ impl<'a> MaterialDesc<'a> {
                 _ => {}
             }
         }
+        if cable.is_some() {
+            // Its diffuse is the "no texture" placeholder, which it doesn't use.
+            t[diffuse] = None;
+        }
         d.textures = t;
+        d.cable = cable;
         if names::DECAL.contains(&name) {
             d.decal = DecalMode::Decal;
         } else if name == names::DECAL_NORMAL_ONLY {
@@ -604,8 +673,10 @@ impl<'a> MaterialDesc<'a> {
             d.emissive_hours = Some(NIGHT_HOURS);
         }
         d.additive = names::ADDITIVE.contains(&name);
-        if names::FOLIAGE.contains(&name) {
-            d.translucency = FOLIAGE_TRANSLUCENCY;
+        if names::GRASS.contains(&name) {
+            (d.translucency, d.material_map) = (FOLIAGE_TRANSLUCENCY, MaterialMap::Grass);
+        } else if names::TREES.contains(&name) {
+            (d.translucency, d.material_map) = (FOLIAGE_TRANSLUCENCY, MaterialMap::Leaves);
         }
         if names::PED.contains(&name) {
             d.material_map = MaterialMap::Skin;

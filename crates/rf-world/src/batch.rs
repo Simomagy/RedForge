@@ -31,6 +31,7 @@ const NORMAL_X: u32 = 0xBB0B_13F0;
 const NORMAL_Y: u32 = 0x1051_BE7C;
 const SCALE: u32 = 0x3CBA_3FE6;
 const ROTATION_IDX: u32 = 0xBA36_796D;
+const COLOR: u32 = 0x4E03_6667;
 const RCP_SCALE_XY: u32 = 0x95D3_A60C;
 const RCP_SCALE_Z: u32 = 0xDD3A_8216;
 
@@ -44,6 +45,8 @@ pub(crate) struct GrassInstance {
     scale: u8,
     /// Turned by this many 5° steps about Z.
     rotation: u8,
+    /// The colour its model is tinted with (the game's shader squares it).
+    colour: [u8; 3],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +146,14 @@ impl InstanceBatch {
         }
     }
 
+    /// A grass instance's colour (r, g, b), which tints its model.
+    pub fn colour(&self, i: usize) -> Option<[u8; 3]> {
+        match &self.instances {
+            Instances::Props(_) => None,
+            Instances::Grass { instances, .. } => Some(instances[i].colour),
+        }
+    }
+
     fn position(&self, i: usize) -> Vec3 {
         match &self.instances {
             Instances::Props(p) => [p[i][3], p[i][7], p[i][11]],
@@ -236,6 +247,10 @@ impl GrassInstance {
             normal: [i.u8(NORMAL_X), i.u8(NORMAL_Y)],
             scale: i.u8(SCALE),
             rotation: i.u8(ROTATION_IDX),
+            colour: match i.embedded_array::<u8>(COLOR).as_deref() {
+                Some(&[r, g, b, ..]) => [r, g, b],
+                _ => [255; 3],
+            },
         }
     }
 
@@ -406,7 +421,13 @@ mod tests {
 
     #[test]
     fn grass_is_placed_turned_and_leaned() {
-        let flat = GrassInstance { position: [65535, 0, 32768], normal: [128, 128], scale: 255, rotation: 18 };
+        let flat = GrassInstance {
+            position: [65535, 0, 32768],
+            normal: [128, 128],
+            scale: 255,
+            rotation: 18,
+            colour: [255; 3],
+        };
         let b = grass(vec![flat]);
         let m = b.transform(0);
         // At the box's far x, its near y, half way up; scale 3, turned 90°.

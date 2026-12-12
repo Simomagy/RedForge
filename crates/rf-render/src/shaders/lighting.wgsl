@@ -58,7 +58,7 @@ fn direct_light(s: Surface, v: vec3<f32>, l: vec3<f32>, c: vec3<f32>) -> vec3<f3
     let kd = (1.0 - f) * (1.0 - s.metal);
     let nl = max(dot(n, l), 0.0);
     let specular = min(ndf * g * f / (4.0 * max(dot(n, v), 0.0) * nl + 0.0001), vec3<f32>(10.0));
-    return kd * s.albedo / PI * c * soft_nl(s, l) + specular * c * nl + translucent_light(s, l, c);
+    return kd * s.albedo / PI * c * soft_nl(s, l) + specular * c * nl + translucent_light(s, v, l, c);
 }
 
 // N·L for the diffuse light: softer surfaces (skin, leaves) take some light
@@ -68,10 +68,16 @@ fn soft_nl(s: Surface, l: vec3<f32>) -> f32 {
     return saturate((dot(s.normal, l) + w) / (1.0 + w));
 }
 
-// Light from behind coming through (leaves, grass).
-fn translucent_light(s: Surface, l: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
-    return s.albedo / PI * s.translucency * max(dot(-s.normal, l), 0.0) * c;
+// Light from behind coming through (leaves, grass): through the back of the
+// surface, and most where the eye looks into the light through it (grass lit
+// as the ground has no back to see).
+fn translucent_light(s: Surface, v: vec3<f32>, l: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+    let through = max(dot(-s.normal, l), 0.0) + pow(saturate(dot(-v, l)), 4.0) * TRANSLUCENT_GLOW;
+    return s.albedo / PI * s.translucency * through * c;
 }
+
+// How bright the light through a surface is when looking into the light.
+const TRANSLUCENT_GLOW: f32 = 0.5;
 
 // Light on a surface as its diffuse and specular parts, for blended draws
 // (whose reflections shouldn't fade with their opacity).
@@ -91,7 +97,7 @@ fn direct_parts(s: Surface, v: vec3<f32>, l: vec3<f32>, c: vec3<f32>) -> LightPa
     let ndf = distribution_ggx(n, h, roughness);
     let g = geometry_smith(n, v, l, roughness);
     let specular = min(ndf * g * f / (4.0 * max(dot(n, v), 0.0) * nl + 0.0001), vec3<f32>(10.0));
-    return LightParts(kd * s.albedo / PI * c * soft_nl(s, l) + translucent_light(s, l, c), specular * c * nl);
+    return LightParts(kd * s.albedo / PI * c * soft_nl(s, l) + translucent_light(s, v, l, c), specular * c * nl);
 }
 
 // How much of a cascade's map at `uvz` sees the light: 3x3 samples.

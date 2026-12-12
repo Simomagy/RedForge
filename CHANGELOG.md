@@ -8,6 +8,39 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Changed
+- **The map looks closer to the game**:
+  - The image is encoded for the screen as the game's is. It was darker and
+    more saturated than the game's.
+  - The sky is about half as bright, so the shadows under it aren't grey.
+  - The grading follows the game's curve and middle grey.
+  - The exposure is measured as the game's: the image's average without its
+    darkest and brightest parts (the shares the weather's timecycle gives).
+    A dark room at night keeps its pools of lamplight bright and the rest
+    dark, instead of being brightened all over.
+- **Grass and trees as in the game**: grass takes the colour each ymap gives
+  its instances (olive, yellow, dry...) and casts no shadow on itself. Leaves
+  are lit through as the game's material maps say. Distant canopies stay full
+  instead of thinning out to their branches.
+- **Lights fade as the game's do**, smoothly out to their range. Before, a
+  street lamp's pool ended in a hard ring. Night is darker between them, and
+  lamp-lit ground keeps its warm colour instead of turning blue-grey. The
+  small glows inside lamps (falloff exponent under 256) fade on the game's
+  other curve, which tops out at the light: they no longer flare up into an
+  orange halo around every shade.
+- **Light shadows**: the 8 nearest lights that cast shadows in the game
+  (street lamps, interior lamps...) cast them in the map too, out to the
+  distance the game's data gives for each. Each light's shadows are drawn
+  again only when something in its reach changes.
+- **Coronas**: lights that have a corona in the game's data (the globes of
+  many street lamps, chandeliers...) glow as they do in the game.
+
+### Fixed
+- **Wires and cables**: power lines, telegraph wires and other cables
+  (the "cable" shader) are drawn, at least a pixel wide at any distance.
+  Most of them were missing.
+- Terrain was lit through from behind, as if it were leaves.
+
 ## [2.11.3] - 2026-12-11
 
 ### Fixed

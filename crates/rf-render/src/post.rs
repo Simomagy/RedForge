@@ -10,9 +10,9 @@
 //! 3. `final`: the bloom and flares added, the exposure, the scotopic shift and
 //!    the curve.
 //!
-//! The curve's result is written to the output's UNORM view as it is, as the
-//! C# wrote it to its UNORM backbuffer (its middle greys are chosen for that);
-//! pass-through frames are encoded to sRGB by the shader.
+//! The curve's result is encoded to sRGB by the shader, into the output's
+//! UNORM view. (The C# wrote it as it was to its UNORM backbuffer, which made
+//! the image darker and more saturated than the game's.)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,11 +23,9 @@ use crate::GpuContext;
 use crate::targets::OUTPUT_FORMAT;
 
 const BLOOM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// The adapted value before the first frame: the sum of the log luminances, so
-/// an average of 1 (the C#'s `StartupLuminance`).
+/// The adapted value before the first frame: the log luminance, so 1 (the
+/// C#'s `StartupLuminance`).
 const STARTUP_LUMINANCE: f32 = 0.0;
-/// The luminance is measured on a grid of this many samples a side.
-const LUMINANCE_GRID: u32 = 81;
 /// The adapted luminance's limits (night is kept darker by the scene's
 /// exposure instead).
 const MIN_LUMINANCE: f32 = 0.00001;
@@ -37,9 +35,13 @@ const BRIGHT_THRESHOLD: f32 = 0.8;
 const FLARE_THRESHOLD: f32 = 5.0;
 const FLARE_AMOUNT: f32 = 0.25;
 const FLARE_COUNT: u32 = 7;
-/// The exposed luminance where the scotopic shift is gone (about where
-/// lamp-lit surfaces are).
-const SCOTOPIC_LUMINANCE: f32 = 0.5;
+/// The exposed luminance where the scotopic shift is gone: lamp-lit ground
+/// keeps its warm colour, only the moonlit dark around it turns blue (at 0.5
+/// the pools of the street lamps went lavender grey).
+const SCOTOPIC_LUMINANCE: f32 = 0.1;
+/// What the image's luminance is measured without, as its darkest and its
+/// brightest shares, when no timecycle says: the game's by day.
+pub const DAY_METERING: [f32; 2] = [0.3, 0.2];
 /// The flares' hues and saturations (at full brightness), and how far from the
 /// centre they mirror the bloom.
 const FLARES: [(f32, f32, f32); 8] = [
@@ -111,20 +113,19 @@ impl Tonemap {
         Self::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    /// Where the curve wants the average luminance. Reinhard-style curves
-    /// saturate slowly, so they are tuned high; filmic ones expect scene-linear
-    /// values.
+    /// Where the curve wants the average luminance: the value it maps to
+    /// about 0.2 (0.48 once encoded for the screen), AgX's its own.
     fn middle_grey(self) -> f32 {
         match self {
-            Tonemap::ReinhardExt | Tonemap::Reinhard => 0.72,
-            Tonemap::ReinhardJodie => 0.5,
-            Tonemap::Aces | Tonemap::Linear => 0.25,
-            Tonemap::AcesFitted => 0.23,
-            Tonemap::Uncharted2 => 0.42,
+            Tonemap::ReinhardExt => 0.22,
+            Tonemap::Reinhard | Tonemap::ReinhardJodie => 0.25,
+            Tonemap::Aces => 0.14,
+            Tonemap::AcesFitted => 0.16,
+            Tonemap::Uncharted2 => 0.3,
             Tonemap::AgX => 0.13,
-            Tonemap::Lottes => 0.18,
-            // (lands at about 0.24)
-            Tonemap::Rdr2 => 0.45,
+            Tonemap::Lottes => 0.14,
+            Tonemap::Linear => 0.2,
+            Tonemap::Rdr2 => 0.22,
         }
     }
 }
@@ -134,6 +135,10 @@ impl Tonemap {
 pub struct PostSettings {
     /// The user's exposure plus the scene's (the timecycle's), in EV.
     pub exposure_ev: f32,
+    /// The shares of the image left out of its measured luminance as its
+    /// darkest and its brightest (the timecycle's
+    /// `postfx_exposure_lowlights_percent` and `_highlights_percent`).
+    pub metering: [f32; 2],
     /// Night vision: rgb the tint (luminance 1), a how much (0 by day).
     pub scotopic: [f32; 4],
     pub bloom: bool,
@@ -155,6 +160,7 @@ impl Default for PostSettings {
     fn default() -> Self {
         Self {
             exposure_ev: 0.0,
+            metering: DAY_METERING,
             scotopic: [1.0, 1.0, 1.0, 0.0],
             bloom: true,
             flares: true,
@@ -473,8 +479,13 @@ impl Post {
         let blend = if snap || rate.is_nan() { 1.0 } else { rate.clamp(0.0, 1.0) };
         let bloom = settings.bloom && !settings.passthrough;
         let params = Params {
-            luminance: [blend, 1.0 / (LUMINANCE_GRID * LUMINANCE_GRID) as f32, MIN_LUMINANCE, MAX_LUMINANCE],
-            exposure: [settings.exposure_ev.exp2(), settings.tonemap.middle_grey(), SCOTOPIC_LUMINANCE, 0.0],
+            luminance: [blend, settings.metering[0].clamp(0.0, 0.9), MIN_LUMINANCE, MAX_LUMINANCE],
+            exposure: [
+                settings.exposure_ev.exp2(),
+                settings.tonemap.middle_grey(),
+                SCOTOPIC_LUMINANCE,
+                settings.metering[1].clamp(0.0, 0.9),
+            ],
             scotopic: settings.scotopic,
             bloom: [BRIGHT_THRESHOLD, if bloom { BLOOM_AMOUNT } else { 0.0 }, FLARE_THRESHOLD, FLARE_AMOUNT],
             modes: [

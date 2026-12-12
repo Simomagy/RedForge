@@ -63,6 +63,9 @@ pub struct TimeCycleState {
     pub moon_intensity: f32,
     /// Added to the exposure (night is darker), in EV.
     pub exposure_ev: f32,
+    /// The shares of the image its exposure is measured without, as its
+    /// darkest and its brightest.
+    pub exposure_metering: [f32; 2],
     /// Night vision: the blue grey colours fade to in the dark (a luminance
     /// of 1), and how much (0 by day).
     pub scotopic: [f32; 4],
@@ -74,7 +77,9 @@ pub struct TimeCycleState {
 /// `RDR2.NightVision`, `RDR2.MoonLight`, `RDR2.SkyGlow`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NightSettings {
-    /// How much darker night is than day, in EV.
+    /// How much darker night is than day, in EV (the C#'s default is -3; two
+    /// stops more keep the ground between street lamps nearly black, as in
+    /// the game).
     pub exposure: f32,
     /// Multiplies how much colours fade to blue grey in the dark.
     pub vision: f32,
@@ -88,7 +93,7 @@ pub struct NightSettings {
 
 impl Default for NightSettings {
     fn default() -> Self {
-        Self { exposure: -3.0, vision: 1.0, moon: 1.0, sky_glow: 1.0 }
+        Self { exposure: -5.0, vision: 1.0, moon: 1.0, sky_glow: 1.0 }
     }
 }
 
@@ -262,6 +267,10 @@ impl TimeCycle {
             sky_glow: self.rgb("sky_air_glow_base_color", hour, 0.0).map(|c| c * glow),
             moon_intensity: LUX_SCALE * night_settings.moon,
             exposure_ev: self.get("postfx_exposure", hour, 0.0) + night_settings.exposure * night,
+            exposure_metering: [
+                self.get("postfx_exposure_lowlights_percent", hour, 0.3),
+                self.get("postfx_exposure_highlights_percent", hour, 0.2),
+            ],
             scotopic: {
                 let [r, g, b] = [("r", 0.37), ("g", 0.54), ("b", 1.0)]
                     .map(|(c, d)| self.get(&format!("postfx_scotopic_col_{c}"), hour, d));

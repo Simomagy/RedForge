@@ -27,8 +27,10 @@ pub const PREFILTERED_MIPS: u32 = 5;
 /// The albedo of the ground the env cube shows below the horizon.
 pub const ENV_GROUND_ALBEDO: Vec3 = Vec3::new(0.2, 0.18, 0.15);
 
-// Atmosphere.CreateEarthLike.
-const BRIGHTNESS: f32 = 4.0;
+// Atmosphere.CreateEarthLike, but for its brightness: the C#'s 4 made the
+// sky about twice as bright as the game's on screen, and as it lights the
+// scene too, its shadows grey.
+const BRIGHTNESS: f32 = 1.0;
 const OPACITY: f32 = 1.0;
 const SCATTER_COLOUR: Vec3 = Vec3::new(5.602, 9.478, 19.646);
 const K_RAYLEIGH: f32 = 8.0;

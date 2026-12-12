@@ -20,7 +20,8 @@ struct Material {
     modes: vec4<u32>,
     // x: normal map (0 tangent-space XY, 1 the normal in RGB),
     // y: material map (0 metal R + roughness G, 1 smoothness G, 2 roughness R,
-    // 3 skin softness R + roughness G),
+    // 3 skin softness R + roughness G, 4 grass, 5 leaves: opacity to light R
+    // + roughness G, and B the grass tint's mask or the leaves' occlusion),
     // z: flags (1 glows only at some hours, 2 additive)
     config: vec4<u32>,
     // x: emission (0-1), y: translucency, z, w: the hours the glow is on and off
@@ -28,6 +29,10 @@ struct Material {
     // A ped part's palette: the columns (0-255) the diffuse's red, green and
     // blue pick, and the row (0-1) in w.
     palette: vec4<f32>,
+    // The cable shader's radius scale, fade exponent, ambient and emission,
+    // and its two colours.
+    cable: vec4<f32>,
+    cable_colours: array<vec4<f32>, 2>,
 };
 
 @group(1) @binding(0) var<uniform> material: Material;
@@ -57,8 +62,9 @@ struct VertexIn {
     // The tint palette row.
     @location(11) tint: f32,
     @location(14) id: u32,
-    // A world normal to light the whole model with (grass), when w isn't 0.
-    @location(15) inst_normal: u32,
+    // x: a world normal to light the whole model with (grass), when w isn't
+    // 0; y: a colour that tints it (grass), when not 0.
+    @location(15) inst: vec2<u32>,
 };
 
 struct VertexOut {
@@ -71,6 +77,7 @@ struct VertexOut {
     @location(5) colour1: vec4<f32>,
     @location(6) @interpolate(flat) tint: f32,
     @location(7) @interpolate(flat) id: u32,
+    @location(8) @interpolate(flat) inst: vec2<u32>,
 };
 
 // A vertex's outputs, from its model-space position, normal and tangent.
@@ -82,8 +89,8 @@ fn vertex_out(v: VertexIn, position: vec3<f32>, normal: vec3<f32>, tangent: vec3
     o.clip = clip_of(model, position);
     o.world = world.xyz;
     o.normal = normal_m * normal;
-    if (v.inst_normal >> 24u) != 0u {
-        o.normal = unpack4x8snorm(v.inst_normal).xyz;
+    if (v.inst.x >> 24u) != 0u {
+        o.normal = unpack4x8snorm(v.inst.x).xyz;
     }
     o.tangent = vec4<f32>(normal_m * tangent, v.tangent.w);
     o.uv0 = v.uv0;
@@ -91,6 +98,7 @@ fn vertex_out(v: VertexIn, position: vec3<f32>, normal: vec3<f32>, tangent: vec3
     o.colour1 = v.colour1;
     o.tint = v.tint;
     o.id = v.id;
+    o.inst = v.inst;
     return o;
 }
 
@@ -178,9 +186,24 @@ fn fragment(i: VertexOut, front: bool) -> Fragment {
     let two_layer = material.modes.z != 0u;
     let layer = select(0.0, saturate(i.colour1[material.modes.w & 3u] * 10.0 - 4.5), two_layer);
     let decal_mode = material.modes.x;
+    let foliage = material.config.y == 4u || material.config.y == 5u;
+    let mip = mip_level(i.uv0);
 
     let diffuse = textureSample(t_albedo, s_wrap, i.uv0);
+    // Without a material map: rough and not metal (the C#'s MeshSmoothness 0).
+    var p = vec4<f32>(0.0);
+    if material.params.w > 0.5 {
+        p = mix(textureSample(t_params, s_wrap, i.uv0), textureSample(t_params2, s_wrap, i.uv0), layer);
+    }
     var albedo_s = diffuse;
+    if material.config.y == 4u && i.inst.y != 0u {
+        albedo_s = vec4<f32>(grass_tint(diffuse.rgb, unpack4x8unorm(i.inst.y).rgb, p.b), diffuse.a);
+    }
+    if foliage {
+        // Coverage kept in the smaller mips, where the alpha averages out
+        // under the test and grass and leaves would thin out with distance.
+        albedo_s.a *= 1.0 + mip * FOLIAGE_MIP_ALPHA;
+    }
     if decal_mode == 2u {
         albedo_s = i.colour0;
     }
@@ -210,8 +233,9 @@ fn fragment(i: VertexOut, front: bool) -> Fragment {
         discard;
     }
 
+    // Two-sided, facing the eye; but grass lit as the ground stays so.
     var n = normalize(i.normal);
-    if !front {
+    if !front && (i.inst.x >> 24u) == 0u {
         n = -n;
     }
     if material.params.z > 0.5 {
@@ -225,12 +249,11 @@ fn fragment(i: VertexOut, front: bool) -> Fragment {
         }
     }
 
-    // Without a material map: rough and not metal (the C#'s MeshSmoothness 0).
     var metal = 0.0;
     var smoothness = 0.0;
     var translucency = material.extra.y;
+    var ao = 1.0;
     if material.params.w > 0.5 {
-        let p = mix(textureSample(t_params, s_wrap, i.uv0), textureSample(t_params2, s_wrap, i.uv0), layer);
         switch material.config.y {
             case 1u: { smoothness = p.g; }
             case 2u: { smoothness = 1.0 - p.r; }
@@ -238,11 +261,21 @@ fn fragment(i: VertexOut, front: bool) -> Fragment {
                 smoothness = 1.0 - p.g;
                 translucency = p.r * SKIN_SOFTNESS;
             }
+            case 4u, 5u: {
+                smoothness = 1.0 - p.g;
+                translucency *= 1.0 - p.r;
+                if material.config.y == 5u {
+                    ao = i.colour0.a * p.b;
+                }
+            }
             default: {
                 metal = p.r;
                 smoothness = 1.0 - p.g;
             }
         }
+    }
+    if decal_mode == 0u {
+        alphas = vec4<f32>(ao, 1.0, translucency, 1.0);
     }
     if frame.options.x == 4u {
         albedo_s = vec4<f32>(i.colour0.rgb, albedo_s.a);
@@ -257,12 +290,34 @@ fn fragment(i: VertexOut, front: bool) -> Fragment {
         }
         emissive = 0.0;
     }
-    let s = Surface(albedo_s.rgb, n, saturate(smoothness), metal, 1.0, translucency, emissive);
+    let s = Surface(albedo_s.rgb, n, saturate(smoothness), metal, ao, translucency, emissive);
     return Fragment(s, alphas, albedo_s.a);
 }
 
 // How much light goes under the softest skin.
 const SKIN_SOFTNESS: f32 = 0.6;
+
+// How bright tinted grass is ("gtintensity"). The effect's default is 0 (the
+// diffuse times the colour), which the game must raise at run time: its grass
+// has its instances' colour. This is matched to how it looks in the game.
+const GRASS_TINT_INTENSITY: f32 = 0.5;
+// How much each mip below the first scales foliage's alpha up.
+const FOLIAGE_MIP_ALPHA: f32 = 0.25;
+
+// Grass coloured by its instance, as the game's grass shader: the colour
+// (squared) at the diffuse's brightness, where the material map's blue says.
+fn grass_tint(d: vec3<f32>, colour: vec3<f32>, mask: f32) -> vec3<f32> {
+    let lum = dot(d, vec3<f32>(0.3, 0.59, 0.11));
+    return mix(d, colour * colour * saturate(16.0 * GRASS_TINT_INTENSITY * lum), mask);
+}
+
+// The diffuse's mip level a texture coordinate samples, 0 for the first.
+fn mip_level(uv: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(t_albedo));
+    let dx = dpdx(uv * size);
+    let dy = dpdy(uv * size);
+    return max(0.5 * log2(max(dot(dx, dx), dot(dy, dy))), 0.0);
+}
 
 // Whether the hour is in the material's on and off hours (wrapping at midnight).
 fn glows_now() -> bool {
@@ -323,4 +378,72 @@ fn fs_shadow(i: VertexOut) {
     if a < max(material.params.y, 0.5) {
         discard;
     }
+}
+
+// Wires (the "cable" shader). Each point of a wire is two vertices on its
+// centreline: their normal is along the wire, and texcoord x the side (its
+// sign) times the radius in metres. As the game's shader does it, they're
+// pushed apart, square to the wire and the view, to the wire's width on
+// screen. A wire thinner than a pixel stays a pixel wide here and fades
+// instead (the game lets it thin out, and its temporal antialiasing blends
+// what's left).
+struct CableOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    // Where across the ribbon, in pixels from its middle, and its half width.
+    @location(1) across: vec2<f32>,
+    // How much of its colour is the second one, and its opacity.
+    @location(2) blend: vec2<f32>,
+    @location(3) @interpolate(flat) id: u32,
+};
+
+// The narrowest a wire is drawn, as half a width in pixels.
+const CABLE_MIN_HALF_WIDTH: f32 = 0.7;
+
+@vertex
+fn vs_cable(v: VertexIn) -> CableOut {
+    let model = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
+    let turn = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
+    // Relative to the camera, as clip_of works.
+    let rel = turn * v.position + (model[3].xyz - frame.camera_pos.xyz);
+    let along = normalize(turn * v.normal);
+    let forward = -vec3<f32>(frame.view[0].z, frame.view[1].z, frame.view[2].z);
+    // Pixels per metre at the wire's depth.
+    let ppm = frame.viewport.y * 0.5 * frame.proj[1][1] / max(dot(rel, forward), 0.01);
+    let radius = abs(v.uv0.x) * material.cable.x;
+    let r_px = radius * ppm;
+    let half_width = max(r_px + 0.5 * saturate(r_px), CABLE_MIN_HALF_WIDTH);
+    let side = select(-1.0, 1.0, v.uv0.x >= 0.0);
+    let sideways = cross(rel, along);
+    let push = sideways * inverseSqrt(max(dot(sideways, sideways), 1e-12)) * side * half_width / ppm;
+    var o: CableOut;
+    o.clip = frame.view_proj_rel * vec4<f32>(rel + push, 1.0);
+    o.world = rel + push + frame.camera_pos.xyz;
+    o.across = vec2<f32>(side * half_width, half_width);
+    // Thinner than the narrowest drawn: as much of it as the wire covers.
+    let cover = saturate(r_px / CABLE_MIN_HALF_WIDTH);
+    o.blend = vec2<f32>(v.colour0.a, pow(cover, max(material.cable.y, 0.01)));
+    o.id = v.id;
+    return o;
+}
+
+@fragment
+fn fs_cable(i: CableOut) -> ForwardOut {
+    // Softened at its edges (the game's): the wider it is, the more.
+    let hw = i.across.y;
+    let edge = mix(1.0, saturate(hw - abs(i.across.x)), saturate(hw / 1.5));
+    let a = saturate(i.blend.y * edge);
+    let pick = vec2<u32>(i.id, bitcast<u32>(i.clip.z));
+    let colour = mix(material.cable_colours[0].rgb, material.cable_colours[1].rgb, i.blend.x);
+    // A round wire facing every way: lit as if facing the camera, plus its
+    // share of the sky's light.
+    let v = normalize(frame.camera_pos.xyz - i.world);
+    let s = Surface(colour, v, 0.0, 0.0, 1.0, 0.0, material.cable.w);
+    let lit = light_parts(s, i.world, 1.0);
+    let sky = textureSampleLevel(t_env_irradiance, s_env, vec3<f32>(0.0, 0.0, 1.0), 0.0).rgb;
+    let c = lit.diffuse + lit.specular + sky * material.cable.z;
+    if a <= 0.0 {
+        discard;
+    }
+    return ForwardOut(vec4<f32>(c * a, a), pick);
 }

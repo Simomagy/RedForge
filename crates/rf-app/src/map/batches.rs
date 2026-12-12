@@ -103,11 +103,14 @@ impl BatchBuffers {
             let b = &v.batch;
             let instances: Vec<Instance> = (0..b.len())
                 .map(|i| {
-                    let inst = Instance::new(Mat4::from_cols_array(&b.transform(i)), 0, first_id + i as u32);
-                    match b.normal(i) {
-                        Some(n) => inst.with_normal(Vec3::from(n)),
-                        None => inst,
+                    let mut inst = Instance::new(Mat4::from_cols_array(&b.transform(i)), 0, first_id + i as u32);
+                    if let Some(n) = b.normal(i) {
+                        inst = inst.with_normal(Vec3::from(n));
                     }
+                    if let Some(c) = b.colour(i) {
+                        inst = inst.with_colour(c);
+                    }
+                    inst
                 })
                 .collect();
             let buffer = gpu.renderer.create_instance_buffer(&gpu.ctx, &instances);

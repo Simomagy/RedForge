@@ -29,9 +29,11 @@ pub struct LightEffect {
     /// The colour times the intensity, in the game's units (a lantern is
     /// about 15; the moon 1).
     pub colour: [f32; 3],
-    /// How far it reaches ("falloff"), and how sharply it fades there.
+    /// How far it reaches ("falloff"), how sharply it fades there, and what
+    /// its falloff adds to the squared distance.
     pub range: f32,
     pub falloff_exponent: f32,
+    pub falloff_bias: f32,
     /// A spot light's cone, half angles in radians.
     pub cone_inner: f32,
     pub cone_outer: f32,
@@ -46,12 +48,23 @@ pub struct LightEffect {
     /// `overrideHash`: for an entity's own light, the `lightId` of the
     /// archetype's light it replaces; 0 for a light that replaces none.
     pub overrides: u32,
+    /// How far from the camera its shadows show, in metres.
+    pub shadow_fade: f32,
+    /// Its corona: a glow at the light, this many metres across (0 for none),
+    /// and how bright it is.
+    pub corona_size: f32,
+    pub corona_intensity: f32,
 }
 
 /// `CExtensionDefLightEffect`'s class name hash.
 const LIGHT_EFFECT: u32 = 0x2792_2C43;
 
 impl LightEffect {
+    /// Whether the game casts shadows from it (static or moving geometry).
+    pub fn casts_shadows(&self) -> bool {
+        self.flags & (CAST_SHADOWS | CAST_STATIC_SHADOWS | CAST_DYNAMIC_SHADOWS) != 0
+    }
+
     /// `IsActive`: on at an hour (0-23), unless disabled.
     pub fn active_at(&self, hour: u32) -> bool {
         self.flags & 0x8000 == 0 && (hour > 23 || (self.time_flags >> hour) & 1 == 1)
@@ -76,6 +89,7 @@ impl LightEffect {
             colour: [r, g, bl].map(|c| c as f32 * intensity / 255.0),
             range: b.f32(0xCC68_06E8),
             falloff_exponent: b.f32(0x2BB3_42BA),
+            falloff_bias: number(b, "falloffBias"),
             cone_inner: inner.min(outer).to_radians(),
             cone_outer: inner.max(outer).to_radians(),
             extents: b.vec3(0x2D3F_79C0).map(|e| e * 0.5),
@@ -84,7 +98,32 @@ impl LightEffect {
             bone_tag: b.i16(0x29D7_F7B0) as u16,
             id: b.u32("lightId"),
             overrides: b.u32("overrideHash"),
+            shadow_fade: number(b, "shadowFadeDistance"),
+            corona_size: number(b, "coronaSize"),
+            corona_intensity: number(b, "coronaIntensity"),
         }
+    }
+}
+
+/// The flags that cast shadows (as GTA V's `LIGHTFLAG_CAST_SHADOWS`,
+/// `..._STATIC_GEOM_SHADOWS` and `..._DYNAMIC_GEOM_SHADOWS`: the street
+/// lamps' main lights have the last two, their small glows none).
+const CAST_SHADOWS: u32 = 0x40;
+const CAST_STATIC_SHADOWS: u32 = 0x80;
+const CAST_DYNAMIC_SHADOWS: u32 = 0x100;
+
+/// A number field, whatever its type in the schema (0 if missing).
+fn number(b: &DataBag, name: &str) -> f32 {
+    use rf_formats::formats::databag::ValueType as T;
+    match b.class.field(name).map(|f| f.data_type) {
+        Some(T::Float) => b.f32(name),
+        Some(T::UInt8) => b.u8(name) as f32,
+        Some(T::UInt16) => b.u16(name) as f32,
+        Some(T::UInt32) => b.u32(name) as f32,
+        Some(T::Int8) => b.i8(name) as f32,
+        Some(T::Int16) => b.i16(name) as f32,
+        Some(T::Int32) => b.i32(name) as f32,
+        _ => 0.0,
     }
 }
 

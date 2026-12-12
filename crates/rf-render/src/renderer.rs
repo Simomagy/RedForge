@@ -13,6 +13,7 @@ use crate::GpuContext;
 use crate::anim::Pose;
 use crate::camera::{CameraView, OrbitCamera};
 use crate::helpers::{HelperBatch, HelperMesh, HelperPass, HelperVertex};
+use crate::light_shadows::{LightShadows, MAX_SHADOWED_LIGHTS, ShadowRequest, face_view_proj};
 use crate::mesh::{Vertex, VertexExtra, VertexSkin};
 use crate::model::{
     AlphaMode, DecalMode, GpuDraw, GpuModel, MaterialDesc, MaterialMap, NormalMap, Slot, TerrainDesc, TerrainParams,
@@ -35,6 +36,9 @@ const SSAO_RADIUS: f32 = 0.4;
 const SSAO_STRENGTH: f32 = 1.0;
 const SSAO_DISTANCE_BIAS: f32 = 1.0;
 const SSAO_SAMPLES: usize = 32;
+/// The alpha below which grass and leaves aren't there: the foliage shaders'
+/// "galphatest" (other cut-outs use 0.5).
+const FOLIAGE_ALPHA_TEST: f32 = 0.25;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -112,6 +116,10 @@ struct MaterialUniform {
     config: [u32; 4],
     extra: [f32; 4],
     palette: [f32; 4],
+    /// For the cable shader: radius scale, fade exponent, ambient, emission;
+    /// then its two colours.
+    cable: [f32; 4],
+    cable_colours: [[f32; 4]; 2],
 }
 
 /// One drawn instance of a model: its transform and the entity's values the
@@ -128,12 +136,19 @@ pub struct Instance {
     /// A world-space normal its whole model is lit with instead of its own
     /// (grass, lit as the ground), as signed bytes with 127 in w; 0 for none.
     pub normal: u32,
-    pub _pad: u32,
+    /// A colour its model is tinted with (grass), as bytes r, g, b and 255;
+    /// 0 for none.
+    pub colour: u32,
 }
 
 impl Instance {
     pub fn new(transform: Mat4, tint: u32, id: u32) -> Self {
-        Self { transform: transform.to_cols_array_2d(), tint: tint as f32, id, normal: 0, _pad: 0 }
+        Self { transform: transform.to_cols_array_2d(), tint: tint as f32, id, normal: 0, colour: 0 }
+    }
+
+    /// Tinted with a grass instance's colour.
+    pub fn with_colour(self, [r, g, b]: [u8; 3]) -> Self {
+        Self { colour: u32::from_le_bytes([r, g, b, 255]), ..self }
     }
 
     /// Lit as if facing `normal` everywhere.
@@ -205,8 +220,11 @@ pub struct ViewSettings {
     pub sky: Option<SkyLights>,
     pub background: [f64; 3],
     /// The user's exposure plus the scene's, in EV (the image is exposed to
-    /// its average first).
+    /// its measured luminance first).
     pub exposure_ev: f32,
+    /// What that measure leaves out: the image's darkest and brightest
+    /// shares.
+    pub metering: [f32; 2],
     /// Night vision: the tint colours fade to in the dark, and how much.
     pub scotopic: [f32; 4],
     pub tonemap: Tonemap,
@@ -227,6 +245,7 @@ impl Default for ViewSettings {
             sky: None,
             background: [0.18, 0.2, 0.24],
             exposure_ev: 0.0,
+            metering: crate::post::DAY_METERING,
             scotopic: [1.0, 1.0, 1.0, 0.0],
             tonemap: Tonemap::Rdr2,
             bloom: true,
@@ -253,6 +272,9 @@ pub struct GpuMaterial {
     pub kind: MaterialKind,
     /// Added over what's behind (fire), not blended.
     pub additive: bool,
+    /// Grass, which casts no sun shadow: its thin blades, close together,
+    /// would shade nearly all of it in the shadow maps.
+    pub grass: bool,
     pub bind_group: wgpu::BindGroup,
     /// For showing what a material uses: each texture with its use.
     pub textures: Vec<(&'static str, Arc<GpuTexture>)>,
@@ -276,14 +298,29 @@ pub struct Light {
     pub position: Vec3,
     pub direction: Vec3,
     pub colour: Vec3,
-    /// How far it reaches, and how sharply it fades there.
+    /// How far it reaches (it fades out to there as the game's lights do).
     pub range: f32,
-    pub falloff_exponent: f32,
+    /// The game's falloff curve: 0 for the physical one (an inverse square),
+    /// otherwise its k (its falloff exponent), with what it adds to the
+    /// squared distance.
+    pub falloff_curve: f32,
+    pub falloff_bias: f32,
     /// A spot light's cone: half angles, in radians.
     pub cone_inner: f32,
     pub cone_outer: f32,
     /// Half a capsule's length.
     pub half_length: f32,
+    /// Its corona: a glow at the light this many metres across (0 for
+    /// none), and how bright it is.
+    pub corona: f32,
+    pub corona_intensity: f32,
+}
+
+impl Light {
+    /// How far its light reaches from its position.
+    fn reach(&self) -> f32 {
+        self.range + if self.kind == LightKind::Capsule { self.half_length } else { 0.0 }
+    }
 }
 
 #[repr(C)]
@@ -293,10 +330,12 @@ struct LightUniform {
     colour: [f32; 4],
     direction: [f32; 4],
     shape: [f32; 4],
+    corona: [f32; 4],
 }
 
-impl From<&Light> for LightUniform {
-    fn from(l: &Light) -> Self {
+impl LightUniform {
+    /// With the slot of its shadow maps, if it has them.
+    fn new(l: &Light, shadow_slot: Option<usize>) -> Self {
         let kind = match l.kind {
             LightKind::Point => 0.0,
             LightKind::Spot => 1.0,
@@ -305,9 +344,10 @@ impl From<&Light> for LightUniform {
         let half_length = if l.kind == LightKind::Capsule { l.half_length } else { 0.0 };
         Self {
             position: l.position.extend(l.range).to_array(),
-            colour: l.colour.extend(l.falloff_exponent).to_array(),
+            colour: l.colour.extend(l.falloff_curve).to_array(),
             direction: l.direction.normalize_or(Vec3::NEG_Z).extend(kind).to_array(),
-            shape: [l.cone_inner, l.cone_outer, half_length, 0.0],
+            shape: [l.cone_inner, l.cone_outer, half_length, shadow_slot.map_or(0.0, |s| s as f32 + 1.0)],
+            corona: [l.corona * 0.5, l.corona_intensity, l.falloff_bias, 0.0],
         }
     }
 }
@@ -338,6 +378,9 @@ pub struct Scene<'a> {
     pub shadows: Option<(&'a Cascades, &'a [Vec<DrawBatch<'a>>; CASCADES])>,
     /// The lights in view.
     pub lights: &'a [Light],
+    /// Those of them with shadows (up to [`MAX_SHADOWED_LIGHTS`]: the first
+    /// ones).
+    pub light_shadows: &'a [LightShadow<'a>],
     /// Outlines over the image (up to [`MAX_OUTLINES`]).
     pub outlines: &'a [Outline<'a>],
     /// Editor helpers, in their layer over the image.
@@ -346,6 +389,27 @@ pub struct Scene<'a> {
     /// stay what's behind): the place tool's preview, as the C#'s
     /// `DisableMouseSelect`.
     pub unpicked: &'a [DrawBatch<'a>],
+}
+
+/// A light's shadows: what casts them, and a key that changes when that
+/// does (its maps are kept between frames, and drawn again for a new key).
+pub struct LightShadow<'a> {
+    /// The light's place in [`Scene::lights`].
+    pub light: usize,
+    pub key: u64,
+    pub casters: Vec<DrawBatch<'a>>,
+}
+
+/// A light with shadows this frame: its slot of the maps, and whether they're
+/// drawn again.
+struct ShadowedLight {
+    /// Its place in [`Scene::light_shadows`].
+    index: usize,
+    light: usize,
+    slot: usize,
+    draw: bool,
+    position: Vec3,
+    reach: f32,
 }
 
 /// Models outlined in a colour (straight alpha) over the finished image, as
@@ -387,6 +451,8 @@ struct BoneBuffer {
 enum Pass {
     /// Into a cascade of the sun's shadow map.
     Shadow(usize),
+    /// Into a light's shadow maps (its place in [`Scene::light_shadows`]).
+    LightShadow(usize),
     /// Into the G-buffer: opaque and cut-out draws, then decals over them.
     Opaque,
     Decal,
@@ -423,6 +489,11 @@ pub struct Renderer {
     shadow_frame_group: wgpu::BindGroup,
     /// One layer per cascade.
     shadow_layers: Vec<wgpu::TextureView>,
+    /// The nearest lights' shadow maps, kept between frames.
+    light_shadows: LightShadows,
+    /// The frame's uniform once per face of those maps, with its projection.
+    light_frames: wgpu::Buffer,
+    light_frame_group: wgpu::BindGroup,
     /// The world's sky (the map's), and the day sky lighting the viewers:
     /// each keeps one environment map.
     world_sky: std::sync::Mutex<Sky>,
@@ -443,10 +514,11 @@ pub struct Renderer {
 struct Pipelines {
     terrain: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
-    /// The terrain, opaque and line pipelines leaving the pick ids alone.
-    unpicked: [wgpu::RenderPipeline; 3],
+    /// The terrain and opaque pipelines leaving the pick ids alone.
+    unpicked: [wgpu::RenderPipeline; 2],
     decal: wgpu::RenderPipeline,
-    lines: wgpu::RenderPipeline,
+    /// Wires: their ribbons widened facing the camera, blended.
+    cable: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     /// Fire: added over the image.
     additive: wgpu::RenderPipeline,
@@ -464,6 +536,7 @@ struct Pipelines {
     lighting: wgpu::RenderPipeline,
     background: wgpu::RenderPipeline,
     lights: wgpu::RenderPipeline,
+    coronas: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     /// Models into an outline's mask.
     outline_mask: wgpu::RenderPipeline,
@@ -511,7 +584,7 @@ fn sampler_entry(binding: u32, ty: wgpu::SamplerBindingType) -> wgpu::BindGroupL
 /// The [`Instance`]s, one per draw, as a vertex buffer.
 pub(crate) fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-        7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32, 14 => Uint32, 15 => Uint32
+        7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32, 14 => Uint32, 15 => Uint32x2
     ];
     wgpu::VertexBufferLayout {
         array_stride: size_of::<Instance>() as u64,
@@ -520,27 +593,35 @@ pub(crate) fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
     }
 }
 
-/// The phase a draw goes in: cut-out draws go with the opaque ones.
+/// The phase a draw goes in: cut-out draws go with the opaque ones, wires
+/// with the blended ones.
 fn draw_phase(draw: &GpuDraw) -> AlphaMode {
-    if draw.alpha == AlphaMode::Cutout { AlphaMode::Opaque } else { draw.alpha }
+    match draw.alpha {
+        _ if draw.mesh.cable => AlphaMode::Blend,
+        AlphaMode::Cutout => AlphaMode::Opaque,
+        a => a,
+    }
 }
 
 /// Which pass a draw goes in, and for shadows whether it tests its alpha
-/// (decals and lines cast none).
+/// (decals and wires cast none).
 fn in_pass(draw: &GpuDraw, pass: Pass) -> Option<bool> {
     let phase = draw_phase(draw);
     let water = draw.material.kind == MaterialKind::Water;
     // Its model's views: the shadows' and the main one's.
-    let view = if matches!(pass, Pass::Shadow(_)) { 2 } else { 1 };
+    let view = if matches!(pass, Pass::Shadow(_) | Pass::LightShadow(_)) { 2 } else { 1 };
     if draw.views & view == 0 {
         return None;
     }
     match pass {
         Pass::Helpers => None,
-        Pass::Outline(_) => (!draw.mesh.lines).then_some(false),
+        Pass::Outline(_) => (!draw.mesh.cable).then_some(false),
         Pass::Water => water.then_some(false),
         _ if water => None,
-        Pass::Shadow(_) => (!draw.mesh.lines && phase != AlphaMode::Decal)
+        Pass::Shadow(_) => (!draw.mesh.cable && !draw.material.grass && phase != AlphaMode::Decal)
+            .then_some(draw.alpha != AlphaMode::Opaque && draw.material.kind != MaterialKind::Terrain),
+        // Not glass, which a lamp's light is often inside.
+        Pass::LightShadow(_) => (!draw.mesh.cable && !draw.material.grass && phase == AlphaMode::Opaque)
             .then_some(draw.alpha != AlphaMode::Opaque && draw.material.kind != MaterialKind::Terrain),
         Pass::Opaque => (phase == AlphaMode::Opaque).then_some(false),
         Pass::Decal => (phase == AlphaMode::Decal).then_some(false),
@@ -578,7 +659,8 @@ impl Renderer {
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material"),
             entries: &[
-                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                // (The cable's vertex shader reads its radius.)
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture_entry(1, true),
                 texture_entry(2, true),
                 texture_entry(3, true),
@@ -627,18 +709,24 @@ impl Renderer {
             }],
         });
         let view_layouts = ViewLayouts::new(device);
+        let storage = |binding, visibility, min: usize| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(min as u64),
+            },
+            count: None,
+        };
         let lights_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lights"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(size_of::<LightUniform>() as u64),
-                },
-                count: None,
-            }],
+            entries: &[
+                storage(0, wgpu::ShaderStages::VERTEX_FRAGMENT, size_of::<LightUniform>()),
+                texture_entry_of(1, wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2Array),
+                sampler_entry(2, wgpu::SamplerBindingType::Comparison),
+                storage(3, wgpu::ShaderStages::FRAGMENT, size_of::<Mat4>()),
+            ],
         });
 
         let uniform = |label, size| {
@@ -651,6 +739,7 @@ impl Renderer {
         };
         let frame_buffer = uniform("frame", size_of::<FrameUniform>() as u64);
         let shadow_frames = uniform("shadow frames", FRAME_STRIDE * CASCADES as u64);
+        let light_frames = uniform("light shadow frames", FRAME_STRIDE * (MAX_SHADOWED_LIGHTS * 6) as u64);
         let ssao_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ssao"),
             contents: bytemuck::bytes_of(&SsaoUniform::new()),
@@ -704,6 +793,18 @@ impl Renderer {
                 binding: 0,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &shadow_frames,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(size_of::<FrameUniform>() as u64),
+                }),
+            }],
+        });
+        let light_frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("light shadow frames"),
+            layout: &shadow_frame_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &light_frames,
                     offset: 0,
                     size: wgpu::BufferSize::new(size_of::<FrameUniform>() as u64),
                 }),
@@ -799,11 +900,14 @@ impl Renderer {
             Some(wgpu::ColorTargetState { format: ID_FORMAT, blend: None, write_mask })
         };
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-        // Decals leave the params' alpha alone: it's the surface's translucency.
+        // Decals leave the alphas alone: they're the surface's ambient
+        // occlusion and translucency.
         let gbuffer = |blend: Option<wgpu::BlendState>| {
             let mut t: Vec<_> = GBUFFER_FORMATS.iter().map(|f| target(*f, blend)).collect();
             if blend.is_some() {
-                t[2].as_mut().unwrap().write_mask = wgpu::ColorWrites::COLOR;
+                for t in &mut t {
+                    t.as_mut().unwrap().write_mask = wgpu::ColorWrites::COLOR;
+                }
             }
             t.push(ids(blend.is_none()));
             t
@@ -811,6 +915,8 @@ impl Renderer {
         // Blended draws are premultiplied: their reflections don't fade with
         // their opacity.
         let forward = [target(HDR_FORMAT, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING)), ids(false)];
+        // Wires are blended too, but picked.
+        let cable_targets = [forward[0].clone(), ids(true)];
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::One,
@@ -926,6 +1032,18 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let coronas_pl = pipeline_layout("coronas", &[Some(&frame_layout), None, Some(&lights_layout)]);
+        let coronas = make(Desc {
+            label: "coronas",
+            layout: &coronas_pl,
+            module: &lights_shader,
+            vs: "vs_corona",
+            fs: Some("fs_corona"),
+            buffers: &[],
+            targets: &additive,
+            depth: Some(depth(false, 0)),
+            topology: tri,
+        });
         let ssao_pl = pipeline_layout("ssao", &[Some(&frame_layout), Some(&view_layouts.ssao)]);
         let outline_pl = pipeline_layout("outline mask", &[Some(&frame_layout)]);
         let blur_pl = pipeline_layout("ssao blur", &[None, Some(&view_layouts.blur)]);
@@ -942,17 +1060,6 @@ impl Renderer {
                 topology: tri,
             }),
             model("opaque unpicked", &gbuffer_pl, false, Some("fs_gbuffer"), &unpicked_targets, depth(true, 0)),
-            make(Desc {
-                label: "lines unpicked",
-                layout: &gbuffer_pl,
-                module: &model_shader,
-                vs: "vs_main",
-                fs: Some("fs_gbuffer"),
-                buffers: &plain,
-                targets: &unpicked_targets,
-                depth: Some(depth(true, 0)),
-                topology: wgpu::PrimitiveTopology::LineList,
-            }),
         ];
         let pipelines = Pipelines {
             unpicked,
@@ -969,16 +1076,16 @@ impl Renderer {
             }),
             opaque: model("opaque", &gbuffer_pl, false, Some("fs_gbuffer"), &opaque_targets, depth(true, 0)),
             decal: model("decal", &gbuffer_pl, false, Some("fs_gbuffer"), &decal_targets, depth(false, 2)),
-            lines: make(Desc {
-                label: "lines",
-                layout: &gbuffer_pl,
+            cable: make(Desc {
+                label: "cable",
+                layout: &forward_pl,
                 module: &model_shader,
-                vs: "vs_main",
-                fs: Some("fs_gbuffer"),
+                vs: "vs_cable",
+                fs: Some("fs_cable"),
                 buffers: &plain,
-                targets: &opaque_targets,
-                depth: Some(depth(true, 0)),
-                topology: wgpu::PrimitiveTopology::LineList,
+                targets: &cable_targets,
+                depth: Some(depth(false, 0)),
+                topology: tri,
             }),
             blend: model("blend", &forward_pl, false, Some("fs_forward"), &forward, depth(false, 0)),
             additive: model("additive", &forward_pl, false, Some("fs_forward"), &additive, depth(false, 0)),
@@ -1022,6 +1129,7 @@ impl Renderer {
             lighting: fullscreen("lighting", &lighting_pl, &deferred_shader, "fs_lighting", HDR_FORMAT),
             background: fullscreen("background", &background_pl, &deferred_shader, "fs_background", HDR_FORMAT),
             lights,
+            coronas,
             outline_mask: make(Desc {
                 label: "outline mask",
                 layout: &outline_pl,
@@ -1068,6 +1176,9 @@ impl Renderer {
             shadow_frames,
             shadow_frame_group,
             shadow_layers,
+            light_shadows: LightShadows::new(device),
+            light_frames,
+            light_frame_group,
             world_sky: std::sync::Mutex::new(world_sky),
             studio_sky: std::sync::Mutex::new(studio_sky),
             ssao_buffer,
@@ -1100,7 +1211,10 @@ impl Renderer {
         desc: &MaterialDesc,
         textures: [Option<Arc<GpuTexture>>; 7],
     ) -> GpuMaterial {
+        let foliage = matches!(desc.material_map, MaterialMap::Grass | MaterialMap::Leaves);
         let cutoff = match desc.alpha {
+            // The foliage shaders' alpha test ("galphatest").
+            AlphaMode::Cutout if foliage => FOLIAGE_ALPHA_TEST,
             AlphaMode::Cutout => 0.5,
             AlphaMode::Opaque => 0.0,
             AlphaMode::Blend | AlphaMode::Decal => 0.01,
@@ -1135,6 +1249,8 @@ impl Renderer {
                     MaterialMap::Smoothness => 1,
                     MaterialMap::Roughness => 2,
                     MaterialMap::Skin => 3,
+                    MaterialMap::Grass => 4,
+                    MaterialMap::Leaves => 5,
                 },
                 desc.emissive_hours.is_some() as u32 | (desc.additive as u32) << 1,
                 0,
@@ -1144,6 +1260,10 @@ impl Renderer {
                 [desc.emissive, desc.translucency, on, off]
             },
             palette: desc.palette.unwrap_or_default(),
+            cable: desc.cable.map_or([0.0; 4], |c| [c.radius_scale, c.fade_exponent, c.ambient, c.emissive]),
+            cable_colours: desc
+                .cable
+                .map_or([[0.0; 4]; 2], |c| [c.diffuse, c.diffuse2].map(|d| [d[0], d[1], d[2], 1.0])),
         };
         let buffer = ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&desc.shader_name),
@@ -1183,6 +1303,7 @@ impl Renderer {
             name: desc.shader_name.clone(),
             kind: MaterialKind::Standard,
             additive: desc.additive,
+            grass: desc.material_map == MaterialMap::Grass,
             bind_group,
             textures,
         }
@@ -1250,6 +1371,7 @@ impl Renderer {
             name: desc.shader_name.clone(),
             kind: MaterialKind::Terrain,
             additive: false,
+            grass: false,
             bind_group,
             textures,
         }
@@ -1293,7 +1415,14 @@ impl Renderer {
         });
         const LABELS: [&str; water_slot::COUNT] = ["Flow", "Fog", "Foam", "Pollen", "Pollen placement"];
         let textures = LABELS.iter().zip(textures).filter_map(|(l, t)| Some((*l, t?))).collect();
-        GpuMaterial { name: desc.shader_name.clone(), kind: MaterialKind::Water, additive: false, bind_group, textures }
+        GpuMaterial {
+            name: desc.shader_name.clone(),
+            kind: MaterialKind::Water,
+            additive: false,
+            grass: false,
+            bind_group,
+            textures,
+        }
     }
 
     /// The ripples' normal maps the water shaders use (the game's
@@ -1360,7 +1489,16 @@ impl Renderer {
         let cascades = Cascades::new(camera, settings.sun_dir);
         let casters = std::array::from_fn(|_| Vec::new());
         let shadows = settings.shadows.then_some((&cascades, &casters));
-        let scene = Scene { instances, batches, shadows, lights: &[], outlines: &[], helpers: &[], unpicked: &[] };
+        let scene = Scene {
+            instances,
+            batches,
+            shadows,
+            lights: &[],
+            light_shadows: &[],
+            outlines: &[],
+            helpers: &[],
+            unpicked: &[],
+        };
         self.draw_scene(ctx, targets, camera, settings, &scene, true)
     }
 
@@ -1391,6 +1529,33 @@ impl Renderer {
         let cascades = scene.shadows.filter(|_| settings.shadows).map(|(c, _)| c);
         let outlines: Vec<[f32; 4]> = scene.outlines.iter().take(MAX_OUTLINES).map(|o| o.colour).collect();
         let (lights, helpers) = (scene.lights, !scene.helpers.is_empty());
+        // The lights with shadows get their slots of the maps.
+        let with_shadows = &scene.light_shadows[..scene.light_shadows.len().min(MAX_SHADOWED_LIGHTS)];
+        let with_shadows: Vec<_> = with_shadows.iter().enumerate().filter(|(_, s)| s.light < lights.len()).collect();
+        let shadowed: Vec<ShadowedLight> = if settings.debug == DebugView::Lit {
+            let requests: Vec<_> = with_shadows
+                .iter()
+                .map(|(_, s)| ShadowRequest { range: lights[s.light].reach(), key: s.key })
+                .collect();
+            let slots = self.light_shadows.assign(&ctx.queue, &requests);
+            with_shadows
+                .iter()
+                .zip(slots)
+                .map(|((index, s), a)| {
+                    let l = &lights[s.light];
+                    ShadowedLight {
+                        index: *index,
+                        light: s.light,
+                        slot: a.slot,
+                        draw: a.draw,
+                        position: l.position,
+                        reach: l.reach(),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut draw = |rp: &mut wgpu::RenderPass<'_>, pass, frame: Option<&wgpu::Buffer>| {
             match pass {
                 Pass::Helpers => {
@@ -1402,6 +1567,7 @@ impl Renderer {
             }
             let batches = match (pass, scene.shadows) {
                 (Pass::Shadow(i), Some((_, casters))) if !all_cast => &casters[i][..],
+                (Pass::LightShadow(i), _) => &scene.light_shadows[i].casters[..],
                 (Pass::Outline(i), _) => &scene.outlines[i].batches[..],
                 _ => scene.batches,
             };
@@ -1434,7 +1600,8 @@ impl Renderer {
             }
         };
         let instances = scene.instances;
-        self.frame(ctx, targets, camera, settings, instances, cascades, lights, &outlines, helpers, &mut draw);
+        let lit = (lights, &shadowed[..]);
+        self.frame(ctx, targets, camera, settings, instances, cascades, lit, &outlines, helpers, &mut draw);
         stats
     }
 
@@ -1498,7 +1665,7 @@ impl Renderer {
             settings,
             &instances,
             cascades.as_ref(),
-            &[],
+            (&[], &[]),
             &[],
             false,
             &mut |rp, pass, _| {
@@ -1506,15 +1673,15 @@ impl Renderer {
                     for (draw, &inst) in m.model.lods[m.lod.min(3)].iter().zip(insts) {
                         let skinned = draw.rig.zip(draw.mesh.skin.as_ref()).zip(bone_group.as_ref());
                         let pipeline = match skinned {
-                            Some(((rig, skin), group)) if !draw.mesh.lines => {
+                            Some(((rig, skin), group)) if !draw.mesh.cable => {
                                 let Some(alpha) = in_pass(draw, pass) else { continue };
                                 rp.set_vertex_buffer(2, skin.slice(..));
                                 let offset = (first + rig as u64) * slot;
                                 rp.set_bind_group(2, group, &[offset as u32]);
                                 let p = &self.pipelines;
                                 match pass {
-                                    Pass::Shadow(_) if alpha => &p.skinned_shadow_alpha,
-                                    Pass::Shadow(_) => &p.skinned_shadow,
+                                    Pass::Shadow(_) | Pass::LightShadow(_) if alpha => &p.skinned_shadow_alpha,
+                                    Pass::Shadow(_) | Pass::LightShadow(_) => &p.skinned_shadow,
                                     Pass::Blend | Pass::Water => &p.skinned_blend,
                                     Pass::Decal => &p.skinned_decal,
                                     Pass::Opaque => &p.skinned_opaque,
@@ -1565,22 +1732,21 @@ impl Renderer {
     ) -> Option<&'a wgpu::RenderPipeline> {
         let alpha = in_pass(draw, pass)?;
         let p = &self.pipelines;
-        Some(match (pass, draw.material.kind, draw.mesh.lines) {
+        Some(match (pass, draw.material.kind, draw.mesh.cable) {
             (Pass::Opaque, MaterialKind::Terrain, _) if !picked => {
                 rp.set_vertex_buffer(2, draw.mesh.extra.as_ref()?.slice(..));
                 &p.unpicked[0]
             }
-            (Pass::Opaque, _, true) if !picked => &p.unpicked[2],
             (Pass::Opaque, ..) if !picked => &p.unpicked[1],
             (Pass::Outline(_), ..) => &p.outline_mask,
-            (Pass::Shadow(_), ..) if alpha => &p.shadow_alpha,
-            (Pass::Shadow(_), ..) => &p.shadow,
+            (Pass::Shadow(_) | Pass::LightShadow(_), ..) if alpha => &p.shadow_alpha,
+            (Pass::Shadow(_) | Pass::LightShadow(_), ..) => &p.shadow,
             (Pass::Water, ..) => &p.water,
             (_, MaterialKind::Terrain, _) => {
                 rp.set_vertex_buffer(2, draw.mesh.extra.as_ref()?.slice(..));
                 &p.terrain
             }
-            (_, _, true) => &p.lines,
+            (_, _, true) => &p.cable,
             (Pass::Blend, ..) if draw.material.additive => &p.additive,
             (Pass::Blend, ..) => &p.blend,
             (Pass::Decal, ..) => &p.decal,
@@ -1610,9 +1776,10 @@ impl Renderer {
     }
 
     /// Writes the lights into their buffer (grown as needed) and gives its
-    /// bind group.
-    fn upload_lights(&self, ctx: &GpuContext, lights: &[Light]) -> wgpu::BindGroup {
-        let data: Vec<LightUniform> = lights.iter().map(LightUniform::from).collect();
+    /// bind group (with the shadow maps of those that have them).
+    fn upload_lights(&self, ctx: &GpuContext, lights: &[Light], shadowed: &[ShadowedLight]) -> wgpu::BindGroup {
+        let slot = |i| shadowed.iter().find(|s| s.light == i).map(|s| s.slot);
+        let data: Vec<LightUniform> = lights.iter().enumerate().map(|(i, l)| LightUniform::new(l, slot(i))).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&data);
         let mut slot = self.light_buffer.lock().unwrap();
         if slot.as_ref().is_none_or(|b| b.buffer.size() < bytes.len() as u64) {
@@ -1622,10 +1789,16 @@ impl Renderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            let shadows = &self.light_shadows;
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("lights"),
                 layout: &self.lights_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadows.array) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadows.sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: shadows.matrices.as_entire_binding() },
+                ],
             });
             *slot = Some(LightBuffer { buffer, group });
         }
@@ -1718,12 +1891,13 @@ impl Renderer {
         settings: &ViewSettings,
         instances: &[Instance],
         cascades: Option<&Cascades>,
-        lights: &[Light],
+        (lights, shadowed): (&[Light], &[ShadowedLight]),
         outlines: &[[f32; 4]],
         helpers: bool,
         draw: &mut dyn FnMut(&mut wgpu::RenderPass<'_>, Pass, Option<&wgpu::Buffer>),
     ) {
         let frame = self.frame_uniform(targets, camera, settings, cascades);
+        let lights = if settings.debug == DebugView::Lit { lights } else { &[] };
         ctx.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if let Some(c) = cascades {
             let mut bytes = vec![0u8; (FRAME_STRIDE * CASCADES as u64) as usize];
@@ -1807,6 +1981,36 @@ impl Renderer {
                 models_pass(&mut rp, draw, Pass::Shadow(i));
             }
         }
+        // The lights' shadow maps, each one's six faces, when what casts them
+        // changed.
+        for s in shadowed.iter().filter(|s| s.draw) {
+            for face in 0..6 {
+                let layer = s.slot * 6 + face;
+                let proj = face_view_proj(face, s.reach);
+                let f = FrameUniform {
+                    view_proj: (proj * Mat4::from_translation(-s.position)).to_cols_array_2d(),
+                    view_proj_rel: (proj * Mat4::from_translation(camera.eye - s.position)).to_cols_array_2d(),
+                    ..frame
+                };
+                let at = layer as u64 * FRAME_STRIDE;
+                ctx.queue.write_buffer(&self.light_frames, at, bytemuck::bytes_of(&f));
+                let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("light shadow"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.light_shadows.faces[layer],
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                rp.set_bind_group(0, &self.light_frame_group, &[at as u32]);
+                models_pass(&mut rp, draw, Pass::LightShadow(s.index));
+            }
+        }
         // The G-buffer: opaque, then decals over it.
         {
             let mut attachments: Vec<_> = targets.gbuffer.iter().map(|v| colour(v, clear)).collect();
@@ -1869,8 +2073,7 @@ impl Renderer {
             &p.lighting,
             &[(0, &self.frame_group), (1, &targets.lighting_group), (3, sky.env_group())],
         );
-        let light_group =
-            (settings.debug == DebugView::Lit && !lights.is_empty()).then(|| self.upload_lights(ctx, lights));
+        let light_group = (!lights.is_empty()).then(|| self.upload_lights(ctx, lights, shadowed));
         if let Some(group) = &light_group {
             let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("lights"),
@@ -1946,11 +2149,17 @@ impl Renderer {
             rp.set_bind_group(0, &self.frame_group, &[]);
             rp.set_bind_group(3, sky.env_group(), &[]);
             models_pass(&mut rp, draw, Pass::Blend);
+            if let Some(group) = &light_group {
+                rp.set_pipeline(&p.coronas);
+                rp.set_bind_group(2, group, &[]);
+                rp.draw(0..6, 0..lights.len() as u32);
+            }
         }
         let now = std::time::Instant::now();
         let last = targets.last_frame.lock().unwrap().replace(now);
         let post = PostSettings {
             exposure_ev: settings.exposure_ev,
+            metering: settings.metering,
             scotopic: settings.scotopic,
             bloom: settings.bloom,
             tonemap: settings.tonemap,
@@ -2081,5 +2290,12 @@ fn placeholder_material(ctx: &GpuContext) -> GpuMaterial {
     let layout = ctx.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[] });
     let bind_group =
         ctx.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &layout, entries: &[] });
-    GpuMaterial { name: String::new(), kind: MaterialKind::Standard, additive: false, bind_group, textures: Vec::new() }
+    GpuMaterial {
+        name: String::new(),
+        kind: MaterialKind::Standard,
+        additive: false,
+        grass: false,
+        bind_group,
+        textures: Vec::new(),
+    }
 }

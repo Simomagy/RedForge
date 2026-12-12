@@ -5,11 +5,11 @@
 // uses.
 
 struct Params {
-    // x: the adaptation's blend factor, y: 1 / the samples measured,
-    // z, w: the adapted luminance's min and max
+    // x: the adaptation's blend factor, y: the share of the samples left out
+    // of the measure as the darkest, z, w: the adapted luminance's min and max
     luminance: vec4<f32>,
     // x: 2^EV, y: the curve's middle grey, z: the exposed luminance where the
-    // scotopic shift is gone, w: unused
+    // scotopic shift is gone, w: the share left out as the brightest
     exposure: vec4<f32>,
     // rgb: the night tint (luminance 1), a: how much (0 by day)
     scotopic: vec4<f32>,
@@ -25,7 +25,7 @@ struct Params {
 @group(0) @binding(0) var<uniform> params: Params;
 // The HDR image; the horizontally blurred bloom in the vertical pass.
 @group(0) @binding(1) var t_input: texture_2d<f32>;
-// The sum of the log luminances, blended over time.
+// The measured log luminance, blended over time.
 @group(0) @binding(2) var<storage, read_write> adapted_rw: f32;
 @group(0) @binding(3) var<storage, read> adapted: f32;
 @group(0) @binding(4) var t_bloom: texture_2d<f32>;
@@ -37,30 +37,51 @@ const GROUP: u32 = 256u;
 const LUM_VECTOR = vec3<f32>(0.299, 0.587, 0.114);
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
-var<workgroup> sums: array<f32, GROUP>;
+// The histogram of the samples' log2 luminances: this many bins, from
+// LOG_MIN to LOG_MAX.
+const BINS: u32 = 128u;
+const LOG_MIN: f32 = -24.0;
+const LOG_MAX: f32 = 8.0;
 
-// One workgroup: the sum of the log luminances on the grid (so their average
-// is the geometric mean, and a few bright lights at night don't darken
-// everything else), blended into the adapted value.
+var<workgroup> bins: array<atomic<u32>, BINS>;
+
+// One workgroup: the image's luminance as the game measures it, the average
+// log luminance on the grid without its darkest and brightest samples (the
+// timecycle's postfx_exposure_lowlights_percent and _highlights_percent).
+// A dark room's pools of lamplight are exposed as such, not brightened with
+// the dark around them; a few bright lights don't darken everything else.
+// Blended into the adapted value.
 @compute @workgroup_size(256)
 fn cs_luminance(@builtin(local_invocation_index) i: u32) {
     let size = vec2<f32>(textureDimensions(t_input));
-    var sum = 0.0;
+    let scale = f32(BINS) / (LOG_MAX - LOG_MIN);
     for (var s = i; s < GRID * GRID; s += GROUP) {
         let cell = vec2<f32>(f32(s % GRID), f32(s / GRID));
         let c = textureLoad(t_input, vec2<u32>(cell / f32(GRID) * size), 0);
-        sum += log(max(dot(c.rgb, LUM_VECTOR), 1e-7));
+        let l = log2(max(dot(c.rgb, LUM_VECTOR), 1e-7));
+        let bin = u32(clamp((l - LOG_MIN) * scale, 0.0, f32(BINS - 1u)));
+        atomicAdd(&bins[bin], 1u);
     }
-    sums[i] = sum;
-    for (var n = GROUP / 2u; n > 0u; n >>= 1u) {
-        workgroupBarrier();
-        if i < n {
-            sums[i] += sums[i + n];
-        }
-    }
+    workgroupBarrier();
     if i == 0u {
+        // The samples from `low` to `high`, in order of luminance: each bin's
+        // share of them at its centre.
+        let total = f32(GRID * GRID);
+        let low = total * params.luminance.y;
+        let high = max(total * (1.0 - params.exposure.w), low + 1.0);
+        var below = 0.0;
+        var sum = 0.0;
+        var weight = 0.0;
+        for (var b = 0u; b < BINS; b++) {
+            let n = f32(atomicLoad(&bins[b]));
+            let taken = max(min(below + n, high) - max(below, low), 0.0);
+            sum += taken * (LOG_MIN + (f32(b) + 0.5) / scale);
+            weight += taken;
+            below += n;
+        }
+        let measured = sum / max(weight, 1.0) * 0.6931472;
         let current = adapted_rw;
-        let next = current + (sums[0] - current) * params.luminance.x;
+        let next = current + (measured - current) * params.luminance.x;
         // (a NaN or infinite pixel would otherwise stick for good)
         if abs(next) < 1e30 {
             adapted_rw = next;
@@ -119,8 +140,7 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_final(v: VertexOut) -> @location(0) vec4<f32> {
     var c = textureLoad(t_input, vec2<i32>(v.clip.xy), 0).rgb;
-    // (The output is written as it is, as the C#'s UNORM backbuffer took it;
-    // what's shown as it is gets its sRGB encoding here.)
+    // (The output's view is UNORM: its sRGB encoding is done here.)
     if params.modes.z != 0u {
         return vec4<f32>(linear_to_srgb(saturate(c)), 1.0);
     }
@@ -138,7 +158,7 @@ fn fs_final(v: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // The exposure: the average luminance lands at the curve's middle grey.
-    let lum = clamp(exp(adapted * params.luminance.y), params.luminance.z, params.luminance.w);
+    let lum = clamp(exp(adapted), params.luminance.z, params.luminance.w);
     c *= params.exposure.y / lum * params.exposure.x;
 
     // Night vision (RDR2's scotopic shift): in the dark, colours fade to a
@@ -147,7 +167,15 @@ fn fs_final(v: VertexOut) -> @location(0) vec4<f32> {
     let rod = params.scotopic.a * saturate(1.0 - l / params.exposure.z);
     c = mix(c, l * params.scotopic.rgb, rod);
 
-    return vec4<f32>(saturate(tonemap(c, params.modes.x)), 1.0);
+    // The curves give linear values, encoded to sRGB for the screen, except
+    // AgX's, which gives what the screen shows. (The C# wrote them as they
+    // were to its UNORM backbuffer: a darker, more saturated image than the
+    // game's.)
+    let mapped = saturate(tonemap(c, params.modes.x));
+    if params.modes.x == 6u {
+        return vec4<f32>(mapped, 1.0);
+    }
+    return vec4<f32>(linear_to_srgb(mapped), 1.0);
 }
 
 // The curves, in the order of the C#'s TonemapModeOptions.

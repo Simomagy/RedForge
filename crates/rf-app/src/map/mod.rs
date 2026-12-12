@@ -21,8 +21,8 @@ use rf_formats::formats::meta::Meta;
 use rf_formats::rpf8::FileRef;
 use rf_render::sky::STAR_COLOUR;
 use rf_render::{
-    CASCADES, Cascades, DrawBatch, FlyCamera, GpuModel, HelperBatch, HelperMesh, Instance, Light, LightKind, Outline,
-    RenderStats, RenderTargets, Scene, Sky, SkyLights, ViewSettings,
+    CASCADES, Cascades, DrawBatch, FlyCamera, GpuModel, HelperBatch, HelperMesh, Instance, Light, LightKind,
+    LightShadow, MAX_SHADOWED_LIGHTS, Outline, RenderStats, RenderTargets, Scene, Sky, SkyLights, ViewSettings,
 };
 use rf_world::{EntityId, VisibleEntity};
 
@@ -38,24 +38,31 @@ enum Source {
     Ymap(Vec<VisibleEntity>, Vec<rf_world::VisibleBatch>),
 }
 
-/// The C#'s `RDR2Light.LuxScale`: what the game's light units are in the
-/// renderer's (the sun keeps its own brightness).
-const LUX_SCALE: f32 = 0.01;
+/// What the game's light intensities are in the renderer's units (the sun
+/// keeps its own brightness): matched to its night streets, where a lamp's
+/// pool is about as bright near the post as a sunlit wall and the moonlit
+/// ground around it nearly black. (The C#'s `RDR2Light.LuxScale` was 0.01.)
+const LUX_SCALE: f32 = 0.5;
 
 /// The C#'s default hover and selection outline colours
 /// (`Editor.HoverOutlineColour`, `Editor.SelectionOutlineColour`).
 const HOVER_OUTLINE: [f32; 4] = [1.0, 1.0, 1.0, 0.3];
 const SELECTION_OUTLINE: [f32; 4] = [0.0, 1.0, 0.0, 0.5];
 
+/// How far from the eye a light's shadows show when the game's data doesn't
+/// say (its street lamps' say 50 m, interiors' 20 m).
+const SHADOW_FADE: f32 = 30.0;
+
 /// An entity's light in the world, if it's on at the hour and in view: placed
-/// on its bone at rest, then by the entity (the C#'s `GetAnimatedBasis`).
+/// on its bone at rest, then by the entity (the C#'s `GetAnimatedBasis`). And
+/// how far from the eye its shadows show (0 for a light without them).
 fn map_light(
     l: &rf_game::lights::LightEffect,
     t: &Mat4,
     model: &GpuModel,
     hour: u32,
     frustum: &rf_render::Frustum,
-) -> Option<Light> {
+) -> Option<(Light, f32)> {
     if !l.active_at(hour) || l.range <= 0.0 {
         return None;
     }
@@ -67,7 +74,12 @@ fn map_light(
         return None;
     }
     use rf_game::lights::LightKind as K;
-    Some(Light {
+    let shadow_fade = match l.shadow_fade {
+        _ if !l.casts_shadows() => 0.0,
+        f if f > 0.0 => f,
+        _ => SHADOW_FADE,
+    };
+    let light = Light {
         kind: match l.kind {
             K::Point => LightKind::Point,
             K::Spot => LightKind::Spot,
@@ -77,11 +89,17 @@ fn map_light(
         direction: m.transform_vector3(Vec3::from(l.direction)).normalize_or(Vec3::NEG_Z),
         colour: Vec3::from(l.colour) * LUX_SCALE,
         range: l.range,
-        falloff_exponent: l.falloff_exponent,
+        // The game's physical falloff for its usual exponent, 256; the small
+        // glows (bulbs, candles) have a few, and fade on its curve.
+        falloff_curve: if l.falloff_exponent < 256.0 { l.falloff_exponent.max(0.0) } else { 0.0 },
+        falloff_bias: l.falloff_bias,
         cone_inner: l.cone_inner,
         cone_outer: l.cone_outer,
         half_length,
-    })
+        corona: l.corona_size,
+        corona_intensity: l.corona_intensity,
+    };
+    Some((light, shadow_fade))
 }
 
 /// What a world map keeps between runs ([`crate::session`]).
@@ -429,6 +447,7 @@ impl MapView {
         self.view.sun_colour = Sky::attenuated_light(eye, colour, dir) * Vec3::from(s.light_colour);
         self.view.fill = Vec3::from(s.fill_ambient);
         self.view.exposure_ev = self.exposure + s.exposure_ev;
+        self.view.metering = s.exposure_metering;
         self.view.scotopic = s.scotopic;
     }
 
@@ -593,6 +612,10 @@ impl MapView {
         let mut casters: [Groups; CASCADES] = Default::default();
         let mut drawn = Vec::new();
         let mut lights = Vec::new();
+        // How far from the eye each light's shadows show.
+        let mut shadow_fades = Vec::new();
+        // The models around, in view or not, for the lights' shadows.
+        let mut bodies = Vec::new();
         // What's outlined: the hovered entity, then the selection.
         let selection: HashSet<EntityId> =
             editor.as_deref().map(|e| e.selection().iter().copied().collect()).unwrap_or_default();
@@ -606,12 +629,13 @@ impl MapView {
             let t = Mat4::from_cols_array(&e.transform);
             if let Some(effects) = data.archetypes.get(&e.archetype).and_then(|a| a.lights.as_ref()) {
                 // With the entity's own in place of those they stand for.
-                match editor.as_deref().and_then(|ed| ed.world.entity_lights(e.id)) {
-                    Some(own) => {
-                        let shown = rf_game::lights::entity_lights(effects, &own);
-                        lights.extend(shown.iter().filter_map(|l| map_light(l, &t, &model, hour, &frustum)));
+                let own = editor.as_deref().and_then(|ed| ed.world.entity_lights(e.id));
+                let shown = own.map(|own| rf_game::lights::entity_lights(effects, &own));
+                for l in shown.as_deref().unwrap_or(effects) {
+                    if let Some((light, fade)) = map_light(l, &t, &model, hour, &frustum) {
+                        lights.push(light);
+                        shadow_fades.push(fade);
                     }
-                    None => lights.extend(effects.iter().filter_map(|l| map_light(l, &t, &model, hour, &frustum))),
                 }
             }
             let (min, max) = (Vec3::from(model.min), Vec3::from(model.max));
@@ -621,6 +645,7 @@ impl MapView {
             let dist = centre.distance(camera.eye) - radius;
             let lod = model.lod_for_distance(dist.max(0.0));
             let key = (Arc::as_ptr(&model) as usize, lod);
+            bodies.push((centre, radius, model.clone(), t, e.tint));
             if let Some(c) = &cascades {
                 for (i, g) in casters.iter_mut().enumerate() {
                     if c.casts(i, centre, radius) {
@@ -657,6 +682,48 @@ impl MapView {
             let seen = groups.len();
             groups.entry(key).or_insert_with(|| (model.clone(), Vec::new(), seen)).1.push(Instance::new(t, e.tint, id));
         }
+        // The nearest lights the game casts shadows from, out to where it
+        // fades them, get theirs: from the models in their reach (not the
+        // instanced props and grass), at the LOD for their distance from the
+        // light. Each light's key is what casts its shadows, wherever the
+        // camera is.
+        let mut shadowed: Vec<usize> = (0..lights.len())
+            .filter(|&i| shadow_fades[i] > 0.0 && lights[i].position.distance(camera.eye) < shadow_fades[i])
+            .collect();
+        let eye_dist = |i: &usize| lights[*i].position.distance_squared(camera.eye);
+        shadowed.sort_by(|a, b| eye_dist(a).total_cmp(&eye_dist(b)));
+        shadowed.truncate(MAX_SHADOWED_LIGHTS);
+        let light_casters: Vec<(usize, u64, Groups)> = shadowed
+            .iter()
+            .map(|&i| {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let l = &lights[i];
+                let reach = l.range + if l.kind == LightKind::Capsule { l.half_length } else { 0.0 };
+                let mut casters: Groups = HashMap::new();
+                let mut keys = Vec::new();
+                for (centre, radius, model, t, tint) in &bodies {
+                    let d = centre.distance(l.position);
+                    if d > reach + radius {
+                        continue;
+                    }
+                    let lod = model.lod_for_distance((d - radius).max(0.0));
+                    let key = (Arc::as_ptr(model) as usize, lod);
+                    let mut h = DefaultHasher::new();
+                    (key, t.to_cols_array().map(f32::to_bits)).hash(&mut h);
+                    keys.push(h.finish());
+                    let seen = casters.len();
+                    casters
+                        .entry(key)
+                        .or_insert_with(|| (model.clone(), Vec::new(), seen))
+                        .1
+                        .push(Instance::new(*t, *tint, 0));
+                }
+                keys.sort_unstable();
+                let mut h = DefaultHasher::new();
+                (l.position.to_array().map(f32::to_bits), reach.to_bits(), keys).hash(&mut h);
+                (i, h.finish(), casters)
+            })
+            .collect();
         let mut instances = Vec::new();
         let mut ranges = |groups: &Groups| {
             let mut out = Vec::new();
@@ -672,10 +739,16 @@ impl MapView {
         let ranges_seen = ranges(&groups);
         let ranges_cast: Vec<_> = casters.iter().map(&mut ranges).collect();
         let ranges_outlined: Vec<_> = outlined.iter().map(&mut ranges).collect();
+        let ranges_lit: Vec<_> = light_casters.iter().map(|(_, _, g)| ranges(g)).collect();
         fn to_batches(r: &[(Arc<GpuModel>, usize, std::ops::Range<u32>)]) -> Vec<DrawBatch<'_>> {
             r.iter().map(|(m, lod, r)| DrawBatch { model: m, lod: *lod, instances: r.clone(), buffer: None }).collect()
         }
         let mut batches = to_batches(&ranges_seen);
+        let light_shadows: Vec<LightShadow> = light_casters
+            .iter()
+            .zip(&ranges_lit)
+            .map(|((light, key, _), r)| LightShadow { light: *light, key: *key, casters: to_batches(r) })
+            .collect();
         let mut cast: [Vec<DrawBatch>; CASCADES] = std::array::from_fn(|i| to_batches(&ranges_cast[i]));
 
         // The instanced props and grass: each batch's cells in view, at their
@@ -850,6 +923,7 @@ impl MapView {
             batches: &batches,
             shadows: cascades.as_ref().map(|c| (c, &cast)),
             lights: &lights,
+            light_shadows: &light_shadows,
             outlines: &outlines,
             helpers: &helper_batches,
             unpicked: &unpicked,
