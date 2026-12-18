@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.12.1] - 2026-12-18
+
 ### Fixed
 - **Doors that scripts can lock**: doors in maps made with RedForge
   (placed in a ymap, in an interior or in an entity set) are real doors to
@@ -1020,7 +1022,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.0...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.1...HEAD
+[2.12.1]: https://github.com/Simomagy/RedForge/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/Simomagy/RedForge/compare/v2.11.3...v2.12.0
 [2.11.3]: https://github.com/Simomagy/RedForge/compare/v2.11.2...v2.11.3
 [2.11.2]: https://github.com/Simomagy/RedForge/compare/v2.11.1...v2.11.2
