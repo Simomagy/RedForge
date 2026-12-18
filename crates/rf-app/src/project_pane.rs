@@ -1528,6 +1528,11 @@ impl ProjectPane {
             1 => format!("{removed}; kept the fog out of a room"),
             n => format!("{removed}; kept the fog out of {n} rooms"),
         };
+        let removed = match done.doors {
+            0 => removed,
+            1 => format!("{removed}; gave a door a door hash, so that scripts can lock it"),
+            n => format!("{removed}; gave {n} doors a door hash each, so that scripts can lock them"),
+        };
         let cut_files = props.files.iter().filter(|(n, _)| n.contains("static_instance")).count();
         let removed = match cut_files {
             0 => removed,

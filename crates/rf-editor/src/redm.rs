@@ -2,9 +2,11 @@
 //! `RedMResource` makes it: `<resources folder>/<name>/fxmanifest.lua` and a
 //! `stream` folder with the game files. An existing manifest is kept: only the
 //! info lines given (author, description, version) and what a map needs
-//! (`this_is_a_map`, a `DLC_ITYP_REQUEST` per ytyp) are put in it.
+//! (`this_is_a_map`, a `DLC_ITYP_REQUEST` per ytyp) are put in it. The doors
+//! of its ymaps and ytyps go with what the game's doors have, and a door hash
+//! each ([`doors`]), whatever made the files.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,6 +19,7 @@ use rf_game::timecycle::{self, Modifier};
 use crate::Editor;
 use crate::amv;
 use crate::anim::AnimSource;
+use crate::doors;
 use crate::fog;
 use crate::grass::Terrain;
 use crate::pausemap::Drawing;
@@ -113,6 +116,9 @@ pub struct Exported {
     /// How many of the probes and volumes were as an export before, and not
     /// baked again.
     pub reused: usize,
+    /// How many doors got what the game's doors have, so that the door system
+    /// knows them: a door hash, and how they swing ([`doors::complete`]).
+    pub doors: usize,
     /// What to tell of the interiors: those left without a volume or a probe,
     /// and what else their lighting lacks.
     pub notes: Vec<String>,
@@ -138,15 +144,17 @@ pub struct Request {
     pub kept: Option<PathBuf>,
 }
 
-/// `ground` gives the terrain around the interiors, for their light;
-/// `generated` are files made for the export (the pause map's tiles): name,
-/// bytes. `time_cycles` are the game's modifiers, for [`Request::no_fog`].
+/// `is_door` tells a door archetype ([`doors::is_door`]); `ground` gives the
+/// terrain around the interiors, for their light; `generated` are files made
+/// for the export (the pause map's tiles): name, bytes. `time_cycles` are the
+/// game's modifiers, for [`Request::no_fog`].
 ///
 /// What takes long comes first, and can be stopped: nothing is written until
 /// it's all made.
 pub fn export(
     Request { resource, files, info, before, zone, no_fog, kept }: &Request,
     hashes: &HashIndex,
+    is_door: &dyn Fn(u32) -> bool,
     ground: &amv::GroundOf,
     generated: &[(String, Vec<u8>)],
     time_cycles: &HashMap<u32, Modifier>,
@@ -198,6 +206,24 @@ pub fn export(
         }
         false => fog::Rooms::default(),
     };
+    // The doors, each with a door hash no other door of the resource has.
+    let mut taken = HashSet::new();
+    for (name, data, from) in out.iter_mut() {
+        let lower = name.to_lowercase();
+        let Some(stem) = lower.strip_suffix(".ymap").or_else(|| lower.strip_suffix(".ytyp")) else { continue };
+        let read;
+        let bytes = match data {
+            Some(d) => &*d,
+            None => {
+                read = std::fs::read(&**from).map_err(|e| io(e, from))?;
+                &read
+            }
+        };
+        if let Some((with_doors, n)) = doors::complete_file(bytes, stem, is_door, &mut taken) {
+            *data = Some(with_doors);
+            done.doors += n;
+        }
+    }
 
     progress.step("Writing the files", 1.0, 1.0);
     std::fs::create_dir_all(&stream).map_err(|e| io(e, &stream))?;
@@ -389,7 +415,8 @@ impl Job {
         }
         let ground = |min, max| self.terrain.triangles(min, max);
         let time_cycles = if self.request.no_fog { timecycle::modifiers(&self.fs) } else { HashMap::new() };
-        done.exported = export(&self.request, &self.hashes, &ground, &generated, &time_cycles, progress)?;
+        let is_door = |a| doors::is_door(&self.data, a);
+        done.exported = export(&self.request, &self.hashes, &is_door, &ground, &generated, &time_cycles, progress)?;
         Ok(done)
     }
 }
@@ -415,7 +442,15 @@ mod tests {
             no_fog: false,
             kept: None,
         };
-        super::export(&request, &HashIndex::new(), &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default())
+        super::export(
+            &request,
+            &HashIndex::new(),
+            &|_| false,
+            &|_, _| Vec::new(),
+            &[],
+            &HashMap::new(),
+            &Progress::default(),
+        )
     }
 
     #[test]
@@ -468,7 +503,8 @@ mod tests {
         let stopped = Progress::default();
         stopped.stop();
         let request = Request { resource: res.clone(), files: files.clone(), zone: 184, ..Default::default() };
-        let e = super::export(&request, &hashes, &|_, _| Vec::new(), &[], &HashMap::new(), &stopped).unwrap_err();
+        let e = super::export(&request, &hashes, &|_| false, &|_, _| Vec::new(), &[], &HashMap::new(), &stopped)
+            .unwrap_err();
         assert!(e == crate::progress::STOPPED && !res.exists());
 
         let done = export(&res, &files, &BTreeMap::new(), &[], 184).unwrap();
@@ -508,7 +544,8 @@ mod tests {
             ..Default::default()
         };
         let no_fog = |request: &Request| {
-            super::export(request, &hashes, &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default()).unwrap()
+            super::export(request, &hashes, &|_| false, &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default())
+                .unwrap()
         };
         let manifest = || std::fs::read_to_string(res.join("fxmanifest.lua")).unwrap();
         let time_cycle = || {
@@ -558,7 +595,9 @@ mod tests {
         // first baked them; moved, the interior is baked again.
         let kept = Some(dir.path().join("kept"));
         let request = Request { resource: res.clone(), files: files.clone(), zone: 184, kept, ..Default::default() };
-        let run = || super::export(&request, &hashes, &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default());
+        let run = || {
+            super::export(&request, &hashes, &|_| false, &|_, _| Vec::new(), &[], &HashMap::new(), &Progress::default())
+        };
         let baked_files =
             || baked.iter().map(|f| std::fs::read(res.join("stream").join(f)).unwrap()).collect::<Vec<_>>();
         let first = run().unwrap();
@@ -612,6 +651,84 @@ mod tests {
         assert!(again.contains("-- mine") && again.contains("version '1.1.0'") && !again.contains("1.0.0"));
         assert_eq!(again.matches("DLC_ITYP_REQUEST").count(), 1);
         assert_eq!(again.matches("this_is_a_map").count(), 1);
+    }
+
+    #[test]
+    fn doors_go_with_a_door_hash_each() {
+        use rf_formats::formats::databag::{DataBag, Value};
+        use rf_formats::formats::meta::Meta;
+        use rf_formats::hash::joaat;
+
+        let door = joaat("p_door41x");
+        let entity = |archetype: u32, x: f32| {
+            let mut e = Meta::create("CEntityDef").unwrap();
+            e.set_hash("archetypeName", archetype);
+            e.set_vec3("position", [x, 0.0, 0.0]);
+            Some(e)
+        };
+        // A ymap with two doors and a chair, the second door copied outside
+        // RedForge into an interior with the hash the first gets.
+        let dir = tempfile::tempdir().unwrap();
+        let mut map = Meta::create("CMapData").unwrap();
+        map.set_object("entities", Some(Value::Bags(vec![entity(door, 1.0), entity(door, 2.0), entity(7, 3.0)])));
+        let copied = {
+            let mut e = entity(door, 1.0).unwrap();
+            let id = doors::script_entity_id(door, doors::new_hash("town", door, [1.0, 0.0, 0.0], 0), None);
+            e.set_object("extensions", Some(Value::Bags(vec![id])));
+            e
+        };
+        let mut mlo = Meta::create("CMloArchetypeDef").unwrap();
+        mlo.set_hash("name", joaat("house"));
+        mlo.set_object("entities", Some(Value::Bags(vec![Some(copied)])));
+        let mut ytyp = Meta::create("CMapTypes").unwrap();
+        ytyp.set_object("archetypes", Some(Value::Bags(vec![Some(mlo)])));
+        let files: Vec<PathBuf> = ["town.ymap", "house.ytyp"].iter().map(|f| dir.path().join(f)).collect();
+        std::fs::write(&files[0], Meta::new(Some(map)).save().unwrap()).unwrap();
+        std::fs::write(&files[1], Meta::new(Some(ytyp)).save().unwrap()).unwrap();
+        let project: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+
+        let res = dir.path().join("res");
+        let request = Request { resource: res.clone(), files: files.clone(), zone: 184, ..Default::default() };
+        let is_door = |a| a == door;
+        let done = super::export(
+            &request,
+            &HashIndex::new(),
+            &is_door,
+            &|_, _| Vec::new(),
+            &[],
+            &HashMap::new(),
+            &Progress::default(),
+        )
+        .unwrap();
+        assert_eq!(done.doors, 3);
+        let read =
+            |name: &str| Meta::read(&std::fs::read(res.join("stream").join(name)).unwrap()).unwrap().root.unwrap();
+        let map = read("town.ymap");
+        let in_map: Vec<&DataBag> = map.bags("entities").unwrap().iter().flatten().collect();
+        let ytyp = read("house.ytyp");
+        let mlo = crate::interior::archetypes(&ytyp)[0].as_ref().unwrap();
+        let in_house = mlo.bags("entities").unwrap()[0].as_ref().unwrap();
+        let hashes = [doors::door_hash(in_map[0]), doors::door_hash(in_map[1]), doors::door_hash(in_house)];
+        assert_eq!(hashes[0], doors::new_hash("town", door, [1.0, 0.0, 0.0], 0));
+        assert_eq!(hashes[1], doors::new_hash("town", door, [2.0, 0.0, 0.0], 0));
+        // The copy's hash was the first door's: it gets its own.
+        assert_eq!(hashes[2], doors::new_hash(&format!("house_{:08x}", joaat("house")), door, [1.0, 0.0, 0.0], 0));
+        assert_eq!(doors::door_hash(in_map[2]), 0, "a chair");
+        // The project's files stay as they are.
+        assert!(files.iter().zip(&project).all(|(f, p)| std::fs::read(f).unwrap() == *p));
+        // Exported again, the same hashes.
+        let again = super::export(
+            &request,
+            &HashIndex::new(),
+            &is_door,
+            &|_, _| Vec::new(),
+            &[],
+            &HashMap::new(),
+            &Progress::default(),
+        )
+        .unwrap();
+        assert_eq!(again.doors, 3);
+        assert_eq!(doors::door_hash(read("town.ymap").bags("entities").unwrap()[1].as_ref().unwrap()), hashes[1]);
     }
 
     #[test]

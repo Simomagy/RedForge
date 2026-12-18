@@ -8,6 +8,19 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Fixed
+- **Doors that scripts can lock**: doors in maps made with RedForge
+  (placed in a ymap, in an interior or in an entity set) are real doors to
+  the game, as its own doors are. Saving and exporting give each door the two
+  extensions the game's doors have: `CExtensionDefDoor`, with the values the
+  game uses for that door (its swing limits and sounds), and
+  `CExtensionDefScriptEntityId`, with a door hash of its own. Without them a
+  door wasn't in the game's door system, so a doorlock script couldn't lock
+  it with `DoorSystemSetDoorState` and had to fall back on freezing the
+  object on each player's side, which players saw differently. A door
+  keeps its hash from one export to the next. A copied door gets a new
+  one, since two doors with one hash are one door to scripts.
+
 ## [2.12.0] - 2026-12-12
 
 ### Changed

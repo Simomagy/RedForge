@@ -25,6 +25,7 @@ pub mod anim;
 pub mod autosave;
 pub mod bake_cache;
 pub mod batches;
+pub mod doors;
 pub mod fog;
 pub mod grass;
 pub mod interior;
@@ -424,11 +425,15 @@ impl Editor {
         Ok(self.types.get_mut(&file).unwrap())
     }
 
-    /// A ytyp as it's saved.
+    /// A ytyp as it's saved: its interiors' doors with what the game's doors
+    /// have ([`doors::complete`]).
     fn types_bytes(&self, file: FileRef) -> Result<Vec<u8>, String> {
         let doc = self.types.get(&file).ok_or("no such ytyp")?;
+        let mut root = (*doc.root).clone();
+        let is_door = |a| doors::is_door(&self.data, a);
+        doors::complete(&mut root, Some(&doc.header.schema), &doc.file_name, &is_door, &mut HashSet::new());
         let mut meta = doc.header.clone();
-        meta.root = Some((*doc.root).clone());
+        meta.root = Some(root);
         meta.save().map_err(|e| e.to_string())
     }
 
@@ -524,11 +529,14 @@ impl Editor {
         Ok(name)
     }
 
-    /// A ymap as it's saved (as a resource, like the game's).
+    /// A ymap as it's saved (as a resource, like the game's), its doors with
+    /// what the game's doors have ([`doors::complete`]).
     fn map_bytes(&self, name: u32) -> Result<Vec<u8>, String> {
         let doc = self.maps.get(&name).filter(|m| m.exists).ok_or("no such ymap")?;
         let mut root = (*doc.root).clone();
         save::update_map(&mut root, &self.data.archetypes);
+        let is_door = |a| doors::is_door(&self.data, a);
+        doors::complete(&mut root, Some(&doc.header.schema), &doc.file_name, &is_door, &mut HashSet::new());
         let mut meta = doc.header.clone();
         meta.root = Some(root);
         meta.save().map_err(|e| e.to_string())
@@ -1539,6 +1547,14 @@ impl Editor {
         d
     }
 
+    /// A copy of an entity, [detached](Self::detached): a door without its
+    /// door hash, which saving gives it one of its own ([`doors`]).
+    fn copied(def: &DataBag) -> DataBag {
+        let mut d = Self::detached(def);
+        doors::forget_hash(&mut d);
+        d
+    }
+
     /// Duplicates the selected entities where they are (as the C#'s
     /// Shift+drag): into their ymaps, or their interiors (in the same rooms).
     /// Selects the copies.
@@ -1557,7 +1573,7 @@ impl Editor {
                 continue;
             }
             let def = self.entity_def(id).ok_or("something selected can't be edited")?;
-            let copy = Self::detached(def);
+            let copy = Self::copied(def);
             match self.interior_ref(id) {
                 Some(r) => {
                     let key = DocKey::Types(r.ytyp);
@@ -1601,7 +1617,7 @@ impl Editor {
                 if id.batch_instance().is_some() {
                     return self.instance_as_entity(*id);
                 }
-                let mut def = Self::detached(self.entity_def(*id)?);
+                let mut def = Self::copied(self.entity_def(*id)?);
                 if id.interior_entity != u32::MAX {
                     self.placement(*id)?.write_entity(&mut def);
                 }
