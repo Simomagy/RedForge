@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.12.2] - 2026-12-19
+
 ### Added
 - **Assets in categories**: the Assets panel sorts the game's objects into
   sections (Props, Interiors, Map, and the project's own) and categories,
@@ -1048,7 +1050,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.1...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.2...HEAD
+[2.12.2]: https://github.com/Simomagy/RedForge/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/Simomagy/RedForge/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/Simomagy/RedForge/compare/v2.11.3...v2.12.0
 [2.11.3]: https://github.com/Simomagy/RedForge/compare/v2.11.2...v2.11.3

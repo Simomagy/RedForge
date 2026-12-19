@@ -3961,7 +3961,7 @@ dependencies = [
 
 [[package]]
 name = "rf-app"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -4000,7 +4000,7 @@ dependencies = [
 
 [[package]]
 name = "rf-bridge"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "glam 0.34.2",
  "log",
@@ -4013,7 +4013,7 @@ dependencies = [
 
 [[package]]
 name = "rf-cli"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -4029,7 +4029,7 @@ dependencies = [
 
 [[package]]
 name = "rf-editor"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "flate2",
  "glam 0.33.12",
@@ -4051,7 +4051,7 @@ dependencies = [
 
 [[package]]
 name = "rf-formats"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "aes",
  "bytemuck",
@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "rf-game"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -4079,7 +4079,7 @@ dependencies = [
 
 [[package]]
 name = "rf-render"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "rf-ui-lab"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -4108,7 +4108,7 @@ dependencies = [
 
 [[package]]
 name = "rf-world"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "anyhow",
  "env_logger",
