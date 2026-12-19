@@ -3963,6 +3963,7 @@ dependencies = [
 name = "rf-app"
 version = "2.12.1"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "dirs",
  "ed25519-dalek",

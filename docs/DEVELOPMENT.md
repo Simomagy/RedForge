@@ -79,6 +79,7 @@ REDFORGE_OPEN="world:Valentine" REDFORGE_SCREENSHOT=shot.png REDFORGE_SCREENSHOT
 | `REDFORGE_TEST_KEY` | Presses a key a second before the screenshot: `F1`, `ctrl+d`... |
 | `REDFORGE_SESSION=1` | Keeps the layout, the world map and the tools between runs, as without a screenshot (they're left alone while testing) |
 | `REDFORGE_OBJECTS_SEARCH` | Shows Objects with that search and chooses the first object (the Place tool) |
+| `REDFORGE_OBJECTS_SECTION`, `REDFORGE_OBJECTS_CATEGORY`, `REDFORGE_OBJECTS_WHERE` | Assets' section (`props`, `interiors`, `map`, `project`), category (`Furniture` or `Furniture/Chairs`) and place (`indoors`, `outdoors`) to start with; any of them shows Assets when the world map opens |
 | `REDFORGE_SHOW_TAB` | Brings a pane to the front (Project, Hierarchy...) |
 | `REDFORGE_FILES_SEARCH` | Starts Game Files with that search |
 | `REDFORGE_TEST_ADD_FOLDER` | A folder added to Game Files' My folders as its button adds it (kept in the settings: use it with a `XDG_CONFIG_HOME` of its own) |

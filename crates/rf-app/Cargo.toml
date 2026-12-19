@@ -14,6 +14,8 @@ path = "src/main.rs"
 embed-resource = "3"
 
 [dependencies]
+# The Assets panel: the categories' words found in the names, and the search's.
+aho-corasick = "1.1"
 anyhow = "1.0.104"
 dirs = "7.0.0"
 # persistence: the window and the panes' layout are kept between runs.

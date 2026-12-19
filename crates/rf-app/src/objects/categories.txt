@@ -1,0 +1,800 @@
+# The Assets panel's categories, and the words its search understands.
+#
+# An archetype's category comes from the words in its name: the longest word
+# found decides (p_bistrochair01x is a chair). When no word is found, its ytyp
+# decides. The categories are RedForge's own, made from the game's names and
+# ytyps; improve them freely.
+#
+# == props ==         the categories after it are for props (also used for the
+#                     project's archetypes and for the interiors' pieces)
+# == interiors ==     more categories, for the interiors' pieces only
+# == map ==           the map's categories (buildings, terrain, LOD...)
+# == search ==        what the search also looks for (see there)
+#
+# [Category]          a category; "(indoors)" or "(outdoors)" after it says where
+#                     its things go, "(hidden)" hides it until the panel's
+#                     "Show terrain tiles and LOD" is on, "(first)" makes its
+#                     words win over longer ones (a church's decal is a decal),
+#                     and a hidden category's over those too (its LOD a LOD)
+# Name: words         one of its subcategories (also "(indoors)", "(outdoors)"
+#                     and "(first)"; "(mlo)": the interiors themselves)
+#
+# Words, lowercase:
+#   chair     5 letters or more: found anywhere in the name ("chair" in
+#             p_bistrochair01x); shorter: only as a part of the name (the
+#             letters between "_" and digits, a last "x" left out) or at the
+#             start or end of one ("bed" in p_bed01x and p_bedking02x, not in
+#             p_embedded)
+#   beams=    as a shorter word, whatever its length
+#   slod*     anywhere, whatever its length
+#   @p_seat   the ytyp file is called so; "@*_frags": its name ends so, "@int_*"
+#             starts so; "@/props/vegetation/": its path holds it
+# !: words    longer words that keep shorter ones from being found inside them
+#             ("track" keeps "rack" out of p_mp_track_wide01); they decide
+#             nothing themselves
+
+!: track tracks stack stacks strap straps pewter woven juggling depot scoop screwdriver
+!: grapple grapplehook polished burdock stable stables vegetable vegetables oildrum
+!: ginseng canal tinsign string strings store stores gore still stills cello cellar
+!: cellarette winchester pumpaction emeraldranch spoonbill roseate spotted spout
+!: potato potatoes potion pottery pantry panel panels panther pencil pendant penny
+!: hatchet hatbox candle candles candy cane cannon canopy canvas canyon canister
+!: cotton boxcar barber barbed barn barnacle oregano pier piece pieces hammer hammock
+!: logo logos sawhorse shoes hoes cotton bedroll bedrolls mapstand maple carpet carpets
+!: cartridge carriage scarecrow scarf heartland heartlands tarot target targets
+!: stagecoach coachman horseshoe showcase bowler bowling arrowhead elbow rainbow
+!: oaken soak cloak cloaks pine_branch spine ropewall wallet wallets walleye
+!: bedside sideboard pane panes juggernaut cancan tiny dirty narrow corner corners
+!: device service office police price slice juice justice lattice voice
+!: cornice poultice mice licorice sacrifice practice apprentice novice malice splice
+!: advice choice edifice crevice pumice bodice brace braces terrace terraces trace
+!: grace embrace van_horn furniture furni furn boxing posthole boards trestle lodge
+!: lodges mammoth cast_iron can_man new_pie rain birds deck decks decor decoration
+!: decorative
+
+== props ==
+
+[Furniture] (indoors)
+Chairs: chair armchair rocker rockingchair stool barstool highchair throne @p_seating
+Sofas and benches: sofa couch settee loveseat bench pew= chaise divan ottoman daybed
+Tables: table tablet* sidetable nightstand endtable @p_table
+Desks and counters: desk counter lectern podium pedestal
+Beds: bed beds bedframe bunkbed cot= cots= crib= cradle hammock headboard @p_bedroom
+Cabinets and wardrobes: cabinet cupboard wardrobe armoir armoire dresser drawer bureau sideboard hutch commode vanity chiffonier filecabinet @p_furniture
+Shelves and racks: shelf shelves shelving bookcase bookshelf rack= racks= hatstand coatrack hatrack
+Mirrors and screens: mirror divider dressingscreen
+Bath and washing: bath= baths= bathtub washstand washbasin chamberpot soap= bathbrush @p_bathroom
+Stoves and fireplaces: stove fireplace mantle mantel hearth furnace woodstove oven= ovens= fireguard
+
+[Lighting]
+Lamps (indoors): lamp lamps oillamp desklamp floorlamp lampshade @p_light @p_light_ground01
+Lanterns: lantern
+Candles (indoors): candle candles candelabra candlestick waxdrip
+Chandeliers (indoors): chandelier @p_light_hanging01
+Street lights (outdoors): streetlight lightpost lamppost lightpole gaslight @p_light_roadside01
+Wall lights: walllamp sconce lampwall lightwall @p_light_wall01
+Torches: torch torches
+
+[Decoration] (indoors)
+Pictures and frames: pictureframe picture painting portrait frame frames photo photos photograph artwork canvas=
+Statues and busts: statue headbust bust= sculpture figurine
+Clocks: clock clocks pocketwatch mantle_clock* mantleclock
+Vases and flowers: vase vases flowerarng flowerpot bouquet centerpiece
+Potted plants: plantpot pottedplant planter jardiniere potfern* pot_plant*
+Trophies and mounts: trophy mounted taxidermy antlermount headmount
+Ornaments: ornament trinket snowglobe musicbox birdcage globe globes @p_household
+Rugs and carpets: rug= rugs= carpet carpets doormat
+Curtains: curtain curtains curt= drape drapes valance blind= blinds= @p_curtain
+
+[Kitchen and dining] (indoors)
+Tableware: plate plates bowl bowls saucer platter cutlery fork forks spoon spoons teacup cup= cups= mug= mugs= glass glasses goblet tumbler teapot teaset coffeepot pitcher jug= jugs= carafe decanter napkin tray= trays= tableware dishes dish= chalice
+Cookware: pot= pots= pan= pans= skillet kettle cauldron dutchoven ladle cuttingboard rollingpin grater sieve butterchurn @p_kitchen
+Sinks and iceboxes: sink sinks icebox
+
+[Food and drink]
+Bread and baking: bread loaf= biscuit biscuits cracker crackers pie= pies= cake= cakes= pastry
+Meat and fish: meat meats cornedbeef steak ham= bacon sausage salami jerky beef pork mutton venison fish= fishes salmon trout drumstick offal
+Fruit and vegetables: apple apples pear= pears= peach plum= plums= orange banana grape grapes lemon melon pumpkin carrot potato potatoes onion onions cabbage corn= corncob tomato beans vegetable vegetables produce turnip squash lettuce garlic rutabaga apricot apricots
+Pantry goods: cheese egg= eggs= flour sugar salt= coffee tea= honey jam= butter milk= candy candies chocolate spice spices herbs cereal oats rice @p_food
+Tobacco: cigarette cigarettes cigar= cigars= cigarillo snuff= chewingtobacco smokingpipe tobaccotin
+Cans and jars: can= cans= tin= tins= canned jar= jars= canister
+Drinks: bottle bottles whiskey whisky wine= beer= rum= gin= brandy liquor sarsaparilla champagne keg= kegs= drink= drinks= @p_drink
+
+[Containers]
+Crates: crate crates cratestack cratecover @p_storage @p_storage02 @int_lootable
+Barrels: barrel barrels cask= casks= oildrum
+Sacks and bags: sack sacks bag= bags= burlap feedbag satchel
+Boxes: box= boxes storagebox lockbox strongbox moneybox toolbox hatbox shoebox cigarbox package packages parcel
+Chests and trunks: chest chests trunk trunks footlocker coffer
+Baskets: basket baskets hamper= wickerbasket
+Buckets and tubs: bucket buckets pail= tub= tubs= washtub
+Luggage: suitcase luggage baggage valise carpetbag
+
+[Building parts]
+Doors and gates: door doors doorway doorframe gate gates trapdoor @p_door @p_door02
+Windows and shutters: window windows shutter shutters skylight @p_window
+Walls, floors and roofs: wall= walls= floorboard floor= roof= roofs= rooftile ceiling beam= beams= rafter plank planks board= boards= foundation brick bricks column columns pillar pillars
+Stairs and ladders: stair stairs staircase steps ladder ladders
+Fences and railings (outdoors): fence fences fencepost railing rail= rails= banister balustrade barrier barricade @p_fence @p_barrier
+Awnings and canopies (outdoors): awning canopy tarp= tarps= overhang
+Docks and bridges (outdoors): dock= docks= pier= jetty bridge boardwalk walkway pontoon @p_waterfront
+Structures (outdoors): outhouse lighthouse watertower windmill shed= hut= shack chimney gazebo scaffold scaffolding pole= poles= telegraphpole @*_frags @p_outhouse @p_watertower @p_standards @p_stden_cem
+
+[Signs and posters]
+Signs: sign= signs= sgn= signpost sandwichboard signboard @p_sign @mp001_sign
+Posters and notices: poster posters wanted notice handbill billboard @s_posters
+Flags and banners: flag= flags= banner bunting pennant
+
+[Tools and work]
+Hand tools: hammer saw= axe= hatchet pickaxe shovel spade pitchfork rake= hoe= scythe sickle wrench pliers chisel crowbar anvil tongs mallet trowel broom handdrill @p_tool
+Workbenches: workbench sawhorse grindstone sharpeningstone vise=
+Ropes and chains: rope= ropes= chain= chains= coil= pulley hookpulley
+Machines: machine engine generator press= pump= gears winch drillpress grindingwheel
+Mining: mine= mining minecart ore= coal= coalhod @p_mine
+Lumber and firewood: lumber logs= sawmill woodpile firewood timber woodchips @p_lumber
+Instruments: telescope camera cameras binocular binoculars monocular microscope compass sextant spyglass loupe= barometer thermometer
+Paper and office: typewriter inkwell inkpad pencil pen= ledger paper papers letter letters envelope telegram clipboard book= books= openbook newspaper newspapers map= maps= document diploma receipt stamp= stamps= quill pamphlet @p_office
+Laundry and sewing: laundry washboard clothesline hand_iron* p_iron0* flatiron sadiron ironing spinningwheel sewing sewingkit thread spool= fabric fabricroll mannequin @p_clothesline
+
+[Farm and ranch] (outdoors)
+Hay and feed: hay= haybale haystack haypile straw feed= fodder
+Saddles and tack: saddle harness bridle stirrup horseshoe horseblanket
+Hitching posts and troughs: hitchingpost hitchpost trough watertrough
+Coops and pens: coop= chickencoop pen= pens= birdhouse kennel doghouse
+Crops: crop= crops= cornstalk cornstalks wheat cotton cottonbale tobacco
+Carts and farm tools: plow= plough wheelbarrow cart= carts= milkcan milkpail scarecrow @p_farm
+
+[Hunting and animals]
+Carcasses: carcass carcasses gutted @p_carcass
+Pelts and skins: pelt= pelts= skin= skins= hide= hides= fur= furs=
+Skulls, bones and antlers: skull skulls bone= bones= skeleton antler antlers horn= horns= ribcage
+Traps and lures: trap= traps= beartrap snare decoy animalcall
+Fishing: fishing fishingrod fishlure lure= lures= minnow bait= tackle bobber spinner squid crawd crawfish
+Animals: bird= birds= duck= ducks= deer= rabbit raccoon horse= horses= dog= dogs= cow= cows= pig= pigs= sheep chicken goat= bear= wolf= snake feather feathers nest= nests= alligator @p_hunting
+
+[Weapons and ammo]
+Guns: gun= guns= rifle rifles shotgun pistol revolver repeater carbine musket gunrack @p_armory
+Ammo (first): ammo bullet bullets cartridge shells= ammobox @s_bullets
+Blades: knife knives sword swords machete tomahawk bayonet
+Bows and arrows: bow= bows= arrow arrows arrowhead quiver
+Explosives: dynamite tnt= explosive gunpowder powderkeg detonator
+Cannons and gatlings: cannon cannons gatling
+
+[Camp] (outdoors)
+Campfires: campfire cookfire firepit kindling
+Tents: tent= tents= teepee tipi= leanto
+Bedrolls: bedroll bedrolls sleepingbag
+Camp gear: camp= campgear cookgrate spit= @p_camp @p_camp02 @s_caravan
+
+[Shops and trades] (indoors)
+Store goods: goods= merch= merchandise storeprops displaycase display= showcase @p_store @int_general_store @int_specialist_shop
+Registers and scales: register cashregister scale= scales=
+Bank and safes: safe= safes= vault
+Medicine and doctor: medicine medical bandage syringe pharmacy apothecary pill= pills= doctor surgical stethoscope stethascope firstaid scalpel scapel tonguedepressor doctool mortarpestle pestle medirrigator tourniquet snakeoil @p_drug @int_doctor_office
+Barber: barber barberchair razor shaving shavebucket perfume cologne pomade @int_barber
+Gunsmith: gunsmith gunsmithprops @int_gunsmith
+Saloon: saloon spittoon @int_saloon
+Jail and sheriff: jail= cell= cells= badge= gallows noose handcuffs shackles @int_jail
+Post and telegraph: mailbag mailbags mailbox postal telegraph
+Moonshine: moonshine still= stills= mshine
+
+[Games and music] (indoors)
+Cards and gambling: card= cards= crd= p_crd_* playingcards deck= poker chip= chips= roulette dice= gamble cigcard cigarcard @s_cards @s_minigame
+Board games: domino dominoes cribbage checkerboard checkers chess= chessboard wqueen wking wknight wbishop wrook wpawn bqueen bking bknight bbishop brook bpawn
+Music: guitar banjo violin fiddle viola cello mandolin harmonica accordion harp= jawharp bugle drum= drums= trumpet instrument instruments gramophone phonograph musicstand sheetmusic piano pianos @p_instrument
+Toys: toy= toys= doll= dolls= rockinghorse kite= marbles juggling
+
+[Valuables]
+Jewellery: jewelry jewellery jewel pearl pearls necklace ring= rings= bracelet brooch earring locket @p_valuable
+Gems and gold: gem= gems= diamond ruby= emerald sapphire gold= goldbar nugget nuggets
+Money: money cash= banknote bills billstack dollarbill coin= coins= wallet purse
+
+[Textiles and clothing] (indoors)
+Blankets and bedding: blanket blankets quilt pillow pillows throwpillow cushion mattress sheet= sheets= linen linens bedding
+Clothes: clothes clothing walkingstick shirt= coat= coats= jacket dress= trousers pants= boots= boot= shoe= shoes hat= hats= gloves scarf vest= bonnet apron garment @p_clothing
+Cloth and rags: cloth= cloths= rag= rags= towel towels @p_cloth
+
+[Religion and death]
+Crosses: cross= crosses crucifix
+Graves and tombs (outdoors): grave= graves= gravestone tombstone headstone tomb= tombs= cemetery mausoleum @p_graveyard
+Coffins: coffin coffins casket
+Church (indoors): altar pulpit rosary bible= bookbible hymnal church @p_religious
+
+[Vehicles] (outdoors)
+Wagons and coaches: wagon wagons coach= stagecoach buggy carriage chuckwagon @p_vehicle_static @vehicle_props @vehicle_props02 @vehicle_props_mp
+Wheels: wheel= wheels= wagonwheel @wagon_wheels @mp005_wagon_wheels
+Boats: boat= boats= canoe rowboat ship= ships= oar= oars= paddle anchor
+Trains: train= trains= railcar boxcar caboose locomotive handcar traincar @vehicle_props_int
+Bicycles: bicycle bike= velocipede
+
+[Nature] (outdoors)
+Trees: tree= trees= oak= pine= birch maple cedar cypress willow aspen sequoia palm= redwood juniper hickory poplar mangrove lodgepole sapling @rdr_cedar @rdr_maple @rdr_birch @rdr_oak @rdr_palm @rdr_trees @rdr_talltrees
+Bushes and shrubs: bush= bushes shrub shrubs hedge @rdr_bushes @swamp
+Grass and weeds: grass grasses weed= weeds= reeds fern= ferns kudzu ivy= moss= @rdr_grass @rdr_weeds @rdr_grass_oldmap
+Flowers and herbs: flower flowers pansy goldencurrant currant orchid orchids rose= roses= lily= lilies daisy milkweed yarrow sage= mushroom mushrooms shrooms @rdr_flowers @p_plant
+Cacti: cactus cacti @rdr_cacti
+Rocks and stones: rock= rocks= boulder stone= stones= cliff= pebble pebbles scree @rdr_rock_* @p_rock_int
+Logs and stumps: log= stump stumps deadtree branch branches stick= sticks= driftwood @rdr_dead
+Dirt and mud: dirt= dirtpile mud= mound= poop= dung= manure
+Ice and snow: ice= icechunk snow= snowbank @p_snow
+
+[Debris and junk]
+Debris: debris debrisboard debrispile rubble wreck= wreckage broken junk= scrap= litter trash garbage @p_debris @p_roadside @mp001_roadside
+
+[Sets of props]
+Groups and sets: group= grp= pset= propset set= sets= props= dressing botset
+
+[Pickups and story]
+Pickups and loot: inv= pickup pickups collectable collectible loot= lootable @s_pickups @s_lev_des @mp001_pickups
+Story props: cs= mission mis= @s_cs_objects @s_cs_objects02 @s_lev_des_mission @s_set_pieces @s_lev_des_re @v_set_pieces
+
+[Multiplayer]
+Cover: mpcover cover= covercomb @p_mpcover @mp005_p_mpcover_*
+Races and modes: race= racegate mp_track* checkpoint finishline placement= marker=
+
+[Effects and materials] (hidden)
+Effects: vfx= @rdr_vfx
+Materials (first): -0-* @pbr_materials @platforms
+Collision and tests: collision test= dummy= damage_model
+
+== interiors ==
+
+[Whole interiors] (indoors)
+MLO interiors (mlo):
+
+[Interior pieces] (indoors)
+Shells and rooms: shell= shells= room= rooms= int= interior main= hall= foyer lobby
+Details and decals: detail= details= decal= decals= dec=
+Light blockers and proxies: lightblocker lightbo= proxy shadowproxy shadow= occl* portal
+
+== map ==
+
+[Buildings]
+Houses and cabins: house= houses= cabin cabins shack shacks mansion farmhouse homestead hse= hut= manor
+Barns and stables: barn= barns= stable stables shed= sheds= coop= silo= corral
+Shops and town: saloon store hotel bank= church theater theatre station depot office sheriff jail= post= town= street= shop= shops=
+Industry: mill= mine= mines= factory warehouse lumber sawmill quarry coal= oil=
+Forts and camps: fort= camp= camps= outpost hideout tent= tents=
+Other buildings: building buildings bld= tower= towers= bridge bridges dock= docks= pier= wharf stage= stages= walkway walkways platform scaffold roof= roofs=
+Walls and fences (outdoors): wall= walls= stonewall fence fences gate= gates= railing railings
+
+[Details and clutter]
+Details and clutter: detail= details= det= debris rubble junk clutter props= cloth= cloths= sign= signs= supplybox barrels crates ladder ladders
+
+[Roads, rails and cables] (outdoors)
+Rails: rail= rails= railway railroad track= tracks= rai= sle= sleepers rrcross rrc= railcross train= trains=
+Roads: road= roads= rds= path= paths= trail= trails= junction junctions junc= crossing
+Cables and poles: cablemesh cable= cables= wire= wires= telegraph @/area/cables/
+
+[Nature] (outdoors)
+Trees and plants: tree= trees= tres= bush= bushes hedge grass weed= weeds= flower plant= plants= vegetation veg= kudzu leaves ivy= moss= algae stump stumps log= logs= deadtree
+Rocks and cliffs: rock= rocks= cliff= cliffs= boulder stone= stones= scree
+
+[Vehicles] (outdoors)
+Boats and wagons: boat= boats= ship= ships= shipcutter lifeboat canoe wagon= wagons= cart= carts= coach=
+
+[Water] (outdoors)
+Water: water= a_water* river lake= swamp= waterfall splash
+Ice and snow: ice= snow= snowcaps
+
+[Ambient scenes]
+Ambient camps and scenes: amb= ambient @/area/ambient_camps/
+Discoverables: dis= discoverable @/area/discoverables/
+
+[Decals and effects] (first)
+Decals: decal= decals= dec= dcl= deaddecal
+Effects: vfx= fx=
+
+[Terrain tiles] (hidden first)
+Terrain tiles: __hd_* __lod_* __slod* terrain glue= @out_* @outg_*
+
+[LOD] (hidden first)
+LOD models: lod= lods= slod* slod1 slod2 slod3 slod4 _lod* combo= proxy shadowproxy
+Helpers and occluders: emitterdummy dummy= donotdelete dontdelete blockout occ= occl* occluder
+
+== search ==
+
+# word: what else the search looks for, in English (lowercase; plurals are
+# taken care of). The words after the ":" are searched in the names as the
+# categories' words are, and match the categories named so.
+
+seat: chair stool bench sofa couch pew armchair settee rocker loveseat
+seating: chair stool bench sofa couch pew armchair settee
+sit: chair stool bench sofa couch pew armchair
+couch: sofa settee loveseat
+sofa: couch settee loveseat
+furniture: chair table bed cabinet shelf sofa bench desk dresser wardrobe
+light: lamp lantern candle chandelier torch streetlight lightpost sconce
+lighting: lamp lantern candle chandelier torch streetlight sconce
+lamp: lantern lightpost streetlight
+lantern: lamp
+candle: candelabra candlestick
+table: desk counter nightstand
+desk: table counter lectern
+bed: cot crib cradle hammock mattress bedroll bunkbed
+sleep: bed cot bedroll hammock mattress
+cupboard: cabinet wardrobe armoire dresser hutch
+wardrobe: armoire cabinet dresser cupboard
+closet: wardrobe armoire cupboard cabinet
+drawer: dresser commode chest
+shelf: bookcase rack shelves
+picture: painting pictureframe portrait photo frame
+painting: picture pictureframe portrait canvas
+photo: photograph picture pictureframe
+decoration: vase statue picture painting clock ornament trinket rug curtain flowerarng
+decor: vase statue picture painting clock ornament trinket rug curtain
+ornament: trinket figurine statue vase
+flower: flowerarng bouquet vase orchid rose plantpot
+plant: plantpot planter fern bush flower tree
+carpet: rug doormat
+rug: carpet doormat
+curtain: drape blind valance
+dish: plate bowl saucer platter tableware
+dishes: plate bowl saucer platter tableware cup mug
+cup: mug teacup glass tumbler goblet
+glass: tumbler goblet bottle
+cutlery: fork spoon knife
+kitchen: pot pan kettle stove skillet ladle cuttingboard washbasin icebox sink
+cook: pot pan kettle stove skillet cauldron campfire cookfire
+food: bread meat cheese fruit apple fish egg pie biscuit jerky sausage vegetable produce
+fruit: apple pear peach plum orange banana grape lemon melon
+vegetable: carrot potato onion cabbage corn tomato beans pumpkin lettuce produce
+drink: bottle whiskey wine beer rum gin brandy liquor champagne keg moonshine
+alcohol: whiskey wine beer rum gin brandy liquor moonshine champagne
+booze: whiskey wine beer rum gin brandy liquor moonshine
+container: crate barrel sack box chest basket bucket trunk jar can
+storage: crate barrel sack box chest basket trunk cabinet shelf
+box: crate chest lockbox package parcel
+crate: box
+chest: trunk footlocker coffer strongbox
+trunk: chest footlocker
+bag: sack satchel suitcase luggage purse
+door: gate doorway trapdoor
+gate: door fence
+window: shutter skylight
+fence: railing barricade barrier fencepost
+wall: plank board brick beam
+roof: rooftile awning canopy
+stairs: staircase ladder steps
+sign: signpost poster banner billboard sandwichboard
+poster: wanted notice handbill billboard
+flag: banner pennant bunting
+tool: hammer saw axe shovel pickaxe pitchfork rake wrench chisel crowbar anvil
+tools: hammer saw axe shovel pickaxe pitchfork rake wrench chisel crowbar anvil
+work: workbench anvil sawhorse tool
+paper: letter newspaper book document envelope ledger map
+book: books bible ledger
+office: typewriter inkwell desk filecabinet clipboard ledger paper
+farm: hay haybale saddle trough plow wheelbarrow chickencoop scarecrow crop milkcan
+ranch: hay haybale saddle trough hitchingpost corral harness
+horse: saddle harness bridle horseshoe hitchingpost trough
+animal: carcass pelt skull bird deer rabbit horse dog cow pig sheep chicken bear wolf snake
+hunting: carcass pelt skin hide trap skull antler bow arrow rifle
+weapon: gun rifle shotgun pistol revolver knife sword bow cannon dynamite
+gun: rifle shotgun pistol revolver repeater carbine gunrack
+ammo: bullet cartridge ammobox shells
+explosive: dynamite tnt gunpowder powderkeg
+camp: campfire tent bedroll cookfire
+fire: campfire fireplace cookfire torch kindling stove
+shop: goods register display showcase counter
+store: goods register display showcase counter
+money: cash coin banknote billstack moneybag wallet gold safe vault
+treasure: gold jewelry gem coin chest
+jewelry: necklace ring bracelet brooch earring locket jewel gem
+gold: goldbar nugget coin
+doctor: medicine bandage syringe pharmacy medical
+medicine: bottlemedicine tonic syringe bandage pill
+game: cards poker chip domino dice checkers chess roulette
+gambling: cards poker chip dice roulette
+music: piano guitar banjo violin fiddle harmonica drum instrument
+instrument: piano guitar banjo violin fiddle harmonica drum accordion
+toy: doll rockinghorse
+clothes: shirt coat jacket dress boots hat gloves vest apron garment clothing
+clothing: shirt coat jacket dress boots hat gloves vest apron garment clothes
+hat: bonnet
+blanket: quilt bedroll pillow cushion mattress
+pillow: cushion throwpillow
+religion: cross crucifix bible altar church grave coffin
+death: grave gravestone tombstone coffin skull skeleton
+grave: gravestone tombstone headstone tomb
+vehicle: wagon coach cart boat train wheel
+wagon: coach cart stagecoach buggy carriage chuckwagon
+boat: canoe rowboat ship oar
+train: boxcar caboose railcar locomotive traincar
+nature: tree bush rock grass flower plant log stump
+tree: oak pine birch maple cedar cypress willow palm stump log
+rock: stone boulder pebble cliff scree
+stone: rock boulder pebble
+wood: log plank lumber firewood woodpile timber
+trash: debris junk litter garbage rubble scrap
+junk: debris trash litter garbage rubble scrap
+building: house cabin shack barn stable shed mansion church saloon
+house: cabin shack mansion farmhouse homestead
+bridge: dock pier boardwalk
+road: rail track path trail
+
+# Italian.
+sedia: chair
+sedie: chair
+poltrona: armchair chair
+sgabello: stool
+divano: sofa couch settee
+panca: bench pew
+panchina: bench
+sedile: chair stool bench seat
+tavolo: table
+tavolino: sidetable table nightstand
+scrivania: desk
+bancone: counter
+letto: bed
+culla: cradle crib
+amaca: hammock
+armadio: wardrobe armoire cupboard cabinet
+credenza: sideboard cupboard hutch cabinet
+cassettiera: dresser drawer commode
+cassetto: drawer
+mobile: cabinet cupboard
+mobili: chair table bed cabinet shelf sofa bench desk dresser wardrobe
+arredamento: chair table bed cabinet shelf sofa bench desk dresser wardrobe
+arredo: chair table bed cabinet shelf sofa bench desk dresser wardrobe
+scaffale: shelf bookcase rack
+mensola: shelf
+libreria: bookcase bookshelf
+specchio: mirror
+stufa: stove woodstove
+forno: oven stove
+camino: fireplace chimney mantle
+luce: lamp lantern candle chandelier torch streetlight
+luci: lamp lantern candle chandelier torch streetlight
+illuminazione: lamp lantern candle chandelier torch streetlight
+lampada: lamp
+lampione: streetlight lightpost lamppost
+lanterna: lantern
+candela: candle
+candelabro: candelabra candlestick
+lampadario: chandelier
+torcia: torch
+quadro: painting pictureframe picture
+dipinto: painting
+cornice: frame pictureframe
+foto: photo photograph
+fotografia: photo photograph
+statua: statue
+busto: bust headbust
+orologio: clock pocketwatch
+vaso: vase flowerpot plantpot
+fiore: flower flowerarng bouquet
+fiori: flower flowerarng bouquet
+pianta: plant plantpot planter fern bush
+piante: plant plantpot planter fern bush
+decorazione: vase statue picture painting clock ornament trinket rug curtain flowerarng
+decorazioni: vase statue picture painting clock ornament trinket rug curtain flowerarng
+soprammobile: ornament trinket figurine
+tappeto: rug carpet
+tenda: curtain tent
+tende: curtain tent
+piatto: plate dish
+piatti: plate dish bowl
+scodella: bowl
+ciotola: bowl
+bicchiere: glass tumbler goblet
+tazza: cup mug teacup
+caraffa: pitcher jug carafe
+brocca: pitcher jug
+posate: cutlery fork spoon knife
+forchetta: fork
+cucchiaio: spoon
+coltello: knife
+vassoio: tray
+pentola: pot
+padella: pan skillet
+bollitore: kettle
+teiera: teapot
+cucina: kitchen pot pan kettle stove skillet ladle cuttingboard washbasin icebox sink
+lavandino: sink washbasin
+cibo: food bread meat cheese fruit apple fish egg pie biscuit jerky sausage vegetable produce
+pane: bread loaf
+carne: meat steak ham bacon sausage salami
+pesce: fish salmon trout
+formaggio: cheese
+uovo: egg
+uova: egg
+frutta: fruit apple pear peach plum orange banana grape lemon melon
+mela: apple
+verdura: vegetable carrot potato onion cabbage corn tomato beans pumpkin lettuce produce
+patata: potato
+zucca: pumpkin
+mais: corn
+zucchero: sugar
+farina: flour
+sale: salt
+miele: honey
+caramelle: candy
+torta: cake pie
+bevanda: drink bottle
+bottiglia: bottle
+vino: wine
+birra: beer
+liquore: liquor whiskey brandy rum gin
+botte: barrel cask keg
+barile: barrel cask keg
+cassa: crate box
+casse: crate box
+cassetta: box crate toolbox
+scatola: box package
+pacco: package parcel
+baule: trunk chest footlocker
+forziere: chest coffer strongbox
+cesto: basket
+cesta: basket
+secchio: bucket pail
+tinozza: tub washtub
+sacco: sack bag
+borsa: bag satchel purse
+valigia: suitcase luggage
+bagaglio: luggage baggage suitcase
+porta: door gate
+cancello: gate
+finestra: window
+persiana: shutter
+imposta: shutter
+muro: wall
+parete: wall
+pavimento: floor floorboard
+tetto: roof
+trave: beam
+asse: plank board
+mattone: brick
+colonna: column pillar
+scala: stairs ladder staircase
+scale: stairs ladder staircase
+recinto: fence corral
+recinzione: fence
+staccionata: fence
+ringhiera: railing
+tettoia: awning canopy
+telone: tarp
+pontile: dock pier jetty
+molo: dock pier
+ponte: bridge
+cartello: sign signpost
+insegna: sign
+manifesto: poster
+taglia: wanted poster
+bandiera: flag banner
+attrezzo: tool hammer saw axe shovel
+attrezzi: tool hammer saw axe shovel pickaxe pitchfork rake
+martello: hammer
+sega: saw
+ascia: axe hatchet
+accetta: hatchet axe
+piccone: pickaxe
+pala: shovel spade
+forcone: pitchfork
+rastrello: rake
+incudine: anvil
+banco: workbench counter
+corda: rope
+corde: rope
+catena: chain
+carrucola: pulley
+macchina: machine
+pompa: pump
+miniera: mine mining
+carbone: coal
+legna: firewood woodpile log lumber
+legno: wood plank lumber log
+carta: paper
+lettera: letter envelope
+giornale: newspaper
+libro: book
+libri: book bookcase
+mappa: map
+cartina: map
+macchina da scrivere: typewriter
+calamaio: inkwell
+bucato: laundry washboard
+cucito: sewing thread fabric
+stoffa: fabric cloth
+tessuto: fabric cloth
+fieno: hay haybale haystack
+paglia: straw
+sella: saddle
+ferro di cavallo: horseshoe
+abbeveratoio: trough watertrough
+mangiatoia: trough feed
+pollaio: chickencoop coop
+gabbia: cage birdcage
+raccolto: crop
+grano: wheat
+cotone: cotton
+tabacco: tobacco
+carriola: wheelbarrow
+carretto: cart
+spaventapasseri: scarecrow
+fattoria: farm hay haybale saddle trough plow wheelbarrow chickencoop scarecrow crop milkcan
+carcassa: carcass
+pelle: pelt skin hide
+pelliccia: fur pelt
+teschio: skull
+cranio: skull
+osso: bone
+ossa: bone skeleton
+scheletro: skeleton
+corna: antler horn
+trappola: trap beartrap snare
+animale: animal bird deer rabbit horse dog cow pig sheep chicken bear wolf snake
+uccello: bird
+cavallo: horse
+cane: dog
+mucca: cow
+maiale: pig
+pecora: sheep
+gallina: chicken
+pollo: chicken
+orso: bear
+lupo: wolf
+serpente: snake
+piuma: feather
+nido: nest
+caccia: hunting carcass pelt skin hide trap skull antler bow arrow rifle
+arma: weapon gun rifle shotgun pistol revolver knife sword bow
+armi: weapon gun rifle shotgun pistol revolver knife sword bow
+pistola: pistol revolver gun
+fucile: rifle shotgun repeater carbine
+munizioni: ammo bullet cartridge ammobox
+proiettile: bullet cartridge
+spada: sword
+arco: bow
+freccia: arrow
+dinamite: dynamite tnt
+esplosivo: dynamite tnt explosive gunpowder
+polvere da sparo: gunpowder
+cannone: cannon
+accampamento: camp campfire tent bedroll
+campo: camp
+falo: campfire
+fuoco: fire campfire fireplace cookfire torch
+tenda da campo: tent
+sacco a pelo: bedroll sleepingbag
+negozio: shop store goods register display
+merce: goods merchandise
+cassa registratrice: register cashregister
+bilancia: scale
+banca: bank safe vault money
+cassaforte: safe vault
+soldi: money cash coin banknote
+denaro: money cash coin banknote
+moneta: coin
+monete: coin
+medico: doctor medicine bandage syringe
+medicina: medicine bottlemedicine tonic
+dottore: doctor
+barbiere: barber razor shaving
+armaiolo: gunsmith
+prigione: jail cell
+cella: jail cell
+sceriffo: sheriff badge jail
+forca: gallows noose
+cappio: noose
+posta: mailbag mailbox postal telegraph
+distilleria: moonshine still
+alambicco: still moonshine
+carte: card cards poker playingcards
+gioco: game cards poker chip domino dice checkers chess
+domino: domino
+dadi: dice
+scacchi: chess chessboard
+dama: checkers checkerboard
+musica: music piano guitar banjo violin fiddle harmonica drum instrument
+strumento: instrument
+pianoforte: piano
+chitarra: guitar
+violino: violin fiddle
+tamburo: drum
+giocattolo: toy doll
+bambola: doll
+gioiello: jewel jewelry
+gioielli: jewelry jewel necklace ring bracelet brooch earring
+collana: necklace
+anello: ring
+oro: gold goldbar nugget
+gemma: gem diamond ruby emerald sapphire
+diamante: diamond
+coperta: blanket quilt
+cuscino: pillow cushion
+materasso: mattress
+lenzuolo: sheet linen
+vestiti: clothes clothing shirt coat jacket dress
+abiti: clothes clothing shirt coat jacket dress
+cappello: hat bonnet
+stivali: boots
+scarpe: shoe shoes boots
+giacca: jacket coat
+straccio: rag cloth
+asciugamano: towel
+croce: cross crucifix
+crocifisso: crucifix
+tomba: grave tomb gravestone
+lapide: gravestone tombstone headstone
+cimitero: grave gravestone cemetery
+bara: coffin casket
+chiesa: church altar pulpit bible
+altare: altar
+bibbia: bible
+religione: cross crucifix bible altar church
+carro: wagon cart
+carrozza: coach carriage stagecoach buggy
+diligenza: stagecoach coach
+ruota: wheel wagonwheel
+ruote: wheel wagonwheel
+barca: boat rowboat canoe
+nave: ship boat
+canoa: canoe
+remo: oar paddle
+ancora: anchor
+treno: train boxcar caboose locomotive
+vagone: boxcar railcar traincar
+bicicletta: bicycle
+veicolo: vehicle wagon coach cart boat train wheel
+albero: tree
+alberi: tree
+quercia: oak
+pino: pine
+betulla: birch
+acero: maple
+cipresso: cypress
+palma: palm
+cespuglio: bush shrub
+cespugli: bush shrub
+siepe: hedge
+erba: grass weed
+erbacce: weed
+felce: fern
+edera: ivy
+muschio: moss
+fungo: mushroom
+funghi: mushroom
+cactus: cactus
+roccia: rock boulder cliff
+rocce: rock boulder cliff
+sasso: rock stone pebble
+pietra: stone rock
+masso: boulder rock
+tronco: log stump
+ceppo: stump
+ramo: branch stick
+bastone: stick
+terra: dirt
+fango: mud
+neve: snow
+ghiaccio: ice
+natura: nature tree bush rock grass flower plant log stump
+detriti: debris rubble
+spazzatura: trash garbage litter junk
+rifiuti: trash garbage litter junk
+macerie: rubble debris
+rottami: wreck wreckage scrap junk
+edificio: building house cabin shack barn stable shed mansion church saloon
+casa: house cabin shack mansion farmhouse
+capanna: hut shack cabin
+baracca: shack hut
+fienile: barn
+stalla: stable barn
+granaio: barn silo
+mulino: mill windmill
+torre: tower watertower
+binari: rail track railway
+ferrovia: rail railway railroad track
+strada: road path trail
+sentiero: path trail
+cavo: cable wire
+cavi: cable wire
+palo: pole post
+acqua: water river lake
+fiume: river
+lago: lake
+palude: swamp
+interno: interior room
+interni: interior room
+stanza: room

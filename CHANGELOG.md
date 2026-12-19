@@ -8,6 +8,32 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Assets in categories**: the Assets panel sorts the game's objects into
+  sections (Props, Interiors, Map, and the project's own) and categories,
+  such as Furniture › Chairs, Lighting › Lanterns, Decoration › Curtains or
+  Containers › Barrels. Furnishing a room means opening Furniture or
+  Decoration, not scrolling through 120,000 objects. When the panel is wide,
+  the categories are a tree beside the previews. When it's narrow, they're a
+  list with chips for the subcategories. Each category shows how many of its
+  objects match the search. 97% of the props get a category, from the words
+  in their names and from the game's own ytyps. The rules are in a text file
+  anyone can improve (`categories.txt`).
+- **A search that knows what you mean**: "seat" also finds chairs, stools,
+  benches and sofas. Italian words work too ("sedia", "botte", "sacco a
+  pelo"), plurals as well, and so do small typos ("lantren"). Naming a
+  category ("furniture") finds what's in it. What the search also looks for
+  is shown under it. Objects whose names have the word come first.
+- **Indoors or outdoors, and the most used first**: RedForge counts where the
+  game itself places each object, in its interiors and in its maps. The
+  Indoors and Outdoors filters use these counts, so a crate the game puts in
+  rooms shows indoors. Sorting by Most used puts the objects the game places
+  the most first. The details under the previews say how many times and
+  where the game places the chosen object.
+- The Map section hides the terrain tiles, the low-detail (LOD) models and
+  the pieces whose names aren't known unless you turn them on in the panel's
+  settings.
+
 ## [2.12.1] - 2026-12-18
 
 ### Fixed

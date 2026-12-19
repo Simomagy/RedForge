@@ -1060,6 +1060,11 @@ impl RedForgeApp {
                         self.show_panel(Panel::Assets);
                         self.objects.set_search(&s);
                         self.objects.choose_first = true;
+                    } else if ["REDFORGE_OBJECTS_SECTION", "REDFORGE_OBJECTS_CATEGORY", "REDFORGE_OBJECTS_WHERE"]
+                        .iter()
+                        .any(|v| std::env::var_os(v).is_some())
+                    {
+                        self.show_panel(Panel::Assets);
                     }
                     return;
                 }

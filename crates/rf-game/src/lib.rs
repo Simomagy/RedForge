@@ -59,6 +59,7 @@ pub mod lights;
 mod manifest;
 pub mod materials;
 pub mod peds;
+pub mod placements;
 pub mod timecycle;
 
 use std::collections::HashMap;

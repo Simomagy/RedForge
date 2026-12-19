@@ -60,8 +60,9 @@ const STEPS: [(Option<&str>, &str, &str); 8] = [
     (
         Some(OBJECTS),
         "Assets",
-        "Every archetype of the game and of your project, with 3D thumbnails. Click one, then click on the map \
-         to place it; Q and E turn it, a right click stops.",
+        "Every archetype of the game and of your project, with 3D thumbnails, in categories: Furniture, \
+         Lighting, Decoration... The search understands what you mean (\"seat\", \"sedia\"). Click one, then \
+         click on the map to place it; Q and E turn it, a right click stops.",
     ),
     (
         None,
