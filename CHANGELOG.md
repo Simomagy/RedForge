@@ -8,6 +8,8 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+## [2.12.3] - 2026-12-21
+
 ### Added
 - **Where new objects go, over the map**: while you edit the Objects layer,
   the bar over the map ends with **Into**, whatever the tool. It shows the
@@ -1071,7 +1073,8 @@ compatible with 1.x projects, settings and the Blender add-on.
 - Tree impostors past the last LOD are missing.
 - The Windows installer still has to be tried on Windows.
 
-[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.2...HEAD
+[Unreleased]: https://github.com/Simomagy/RedForge/compare/v2.12.3...HEAD
+[2.12.3]: https://github.com/Simomagy/RedForge/compare/v2.12.2...v2.12.3
 [2.12.2]: https://github.com/Simomagy/RedForge/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/Simomagy/RedForge/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/Simomagy/RedForge/compare/v2.11.3...v2.12.0
