@@ -19,7 +19,7 @@ use crate::blender::BlenderLink;
 use crate::browser::BrowserAction;
 use crate::commands::{Cmd, Menu};
 use crate::game::Game;
-use crate::map::chrome;
+use crate::map::{chrome, place_into};
 use crate::theme::{self, icon};
 use crate::{tour, ui};
 
@@ -651,19 +651,8 @@ impl RedForgeApp {
                         ui.label(small(format!("{layer} · {}", chrome::tool_label(&self.tools))))
                             .on_hover_text("The layer edited, and the tool");
                         // Where new things go: the objects' layer's (placed, pasted, painted).
-                        let objects = self.tools.mode == crate::map::helpers::Mode::Entity;
-                        let (text, colour) = match ed.place_destination() {
-                            Some((name, false)) => (format!("{}  Into {name}.ymap", icon::PUSH_PIN), theme::WEAK),
-                            Some((name, true)) => (format!("{}  Into {name}", icon::PUSH_PIN), theme::WEAK),
-                            None => (format!("{}  No ymap chosen", icon::PUSH_PIN), theme::WARN_TEXT),
-                        };
-                        let into = egui::Button::new(RichText::new(text).size(theme::SIZE - 2.0).color(colour))
-                            .fill(egui::Color32::TRANSPARENT)
-                            .corner_radius(ui::radius(theme::R_CONTROL))
-                            .min_size(egui::vec2(0.0, STATUS - 6.0));
-                        if objects {
-                            let tip = "Where new and pasted objects go: click to choose";
-                            into_button = Some(ui.add(into).on_hover_text(tip));
+                        if self.tools.mode == crate::map::helpers::Mode::Entity {
+                            into_button = Some(place_into::status_button(ui, ed, STATUS - 6.0));
                         }
                         let snap = match (self.tools.snap_move, self.tools.snap_angle) {
                             (m, a) if m <= 0.0 && a <= 0.0 => "Snap off".to_owned(),
@@ -709,7 +698,7 @@ impl RedForgeApp {
             });
         });
         if let (Some(button), Some(ed)) = (into_button, self.editor.as_mut()) {
-            chrome::into_popover(&button, ed, egui::RectAlign::TOP_START);
+            place_into::popover(&button, ed, egui::RectAlign::TOP_START);
         }
     }
 

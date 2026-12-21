@@ -34,7 +34,7 @@ const STEPS: [(Option<&str>, &str, &str); 8] = [
         Some(PROJECT),
         "Project",
         "Your mod: the ymaps and ytyps you edit, the models and textures you add, grouped by type. Pin a ymap and \
-         new things go in it: the status bar says where. Save all (Ctrl+S) and Export (Ctrl+E) are at the top \
+         new objects go in it: Into, over the map, says where. Save all (Ctrl+S) and Export (Ctrl+E) are at the top \
          right.",
     ),
     (

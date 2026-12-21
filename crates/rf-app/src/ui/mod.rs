@@ -650,21 +650,33 @@ pub fn pick(
     .inner
 }
 
-/// Where new things go (a ymap in Project): a pin, on the accent when it's
-/// this one.
-pub fn pin(ui: &mut Ui, on: bool, tip: &str) -> Response {
+/// A [`pin`]'s state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// New objects go elsewhere.
+    Off,
+    /// New objects go into this ymap.
+    On,
+    /// New objects go into an interior placed in this ymap.
+    Inside,
+}
+
+/// Where new objects go (a ymap in Project): a pin, on the accent when it's
+/// this ymap, a dimmer accent when it's an interior placed in it.
+pub fn pin(ui: &mut Ui, state: Pin, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-    let colour = match (on, resp.hovered()) {
-        (true, _) => ACCENT,
-        (false, true) => SOFT,
-        (false, false) => WEAK.gamma_multiply(0.6),
+    let colour = match (state, resp.hovered()) {
+        (Pin::On, _) => ACCENT,
+        (Pin::Inside, _) => ACCENT.gamma_multiply(0.55),
+        (Pin::Off, true) => SOFT,
+        (Pin::Off, false) => WEAK.gamma_multiply(0.6),
     };
     if resp.hovered() {
         ui.painter().rect_filled(rect, radius(R_CONTROL), HOVER);
     }
-    let glyph = if on { icon::PUSH_PIN } else { icon::PUSH_PIN_SIMPLE };
+    let glyph = if state == Pin::Off { icon::PUSH_PIN_SIMPLE } else { icon::PUSH_PIN };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(SIZE + 1.0), colour);
-    resp.on_hover_text(tip)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
 }
 
 /// What happened to a row of [`axes_edit`]: which axis changed, whether by

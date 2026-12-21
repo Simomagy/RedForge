@@ -8,6 +8,7 @@ pub mod ground;
 pub mod helpers;
 pub mod models;
 pub mod navdraw;
+pub mod place_into;
 pub mod tools;
 
 use std::collections::{HashMap, HashSet};
@@ -1387,9 +1388,9 @@ const VERTEX_REACH: f32 = 14.0;
 /// How near an edge what's drawn goes on it.
 const EDGE_REACH: f32 = 9.0;
 
-/// The place tool's note by the mouse: the ymap or interior a click puts the
-/// object in, and a warning when the point is in the rooms of an interior
-/// other than that.
+/// The place tool's note by the mouse: the ymap or interior (and its room) a
+/// click puts the object in, and a warning when the point is in the rooms of
+/// an interior other than that.
 fn place_note(painter: &egui::Painter, editor: &mut Editor, mouse: egui::Pos2, at: Vec3, warn: egui::Color32) {
     use crate::theme::icon;
     let short = |n: &str| n.rsplit(" > ").next().unwrap_or(n).to_owned();
@@ -1397,10 +1398,12 @@ fn place_note(painter: &egui::Painter, editor: &mut Editor, mouse: egui::Pos2, a
     let inside_name = inside.and_then(|i| editor.placed_interiors().into_iter().find(|(id, _)| *id == i));
     let inside_name = inside_name.map(|(_, n)| short(&n)).unwrap_or_default();
     let (line, note) = match editor.place_destination() {
-        None => (format!("{}  Nowhere yet", icon::WARNING), Some("Choose where it goes: Into, in the status bar".to_owned())),
+        None => {
+            (format!("{}  Nowhere yet", icon::WARNING), Some("Choose where it goes: Into, over the map".to_owned()))
+        }
         Some((name, false)) => (
             format!("{}  {name}.ymap", icon::MAP_TRIFOLD),
-            inside.map(|_| format!("This is inside {inside_name}: choose it in Into, in the status bar")),
+            inside.map(|_| format!("This is inside {inside_name}: choose it in Into, over the map")),
         ),
         Some((name, true)) => {
             let note = match inside {
@@ -1408,7 +1411,13 @@ fn place_note(painter: &egui::Painter, editor: &mut Editor, mouse: egui::Pos2, a
                 Some(_) => Some(format!("This is inside {inside_name}, not this one")),
                 None => Some("Not in one of its rooms".to_owned()),
             };
-            (format!("{}  {}", icon::HOUSE, short(&name)), note)
+            // The room it goes in, when the point is in one.
+            let room = editor.place_interior.filter(|i| Some(*i) == inside).and_then(|i| editor.room_name_at(i, at));
+            let line = match room {
+                Some(room) => format!("{}  {} › {room}", icon::HOUSE, short(&name)),
+                None => format!("{}  {}", icon::HOUSE, short(&name)),
+            };
+            (line, note)
         }
     };
     let font = egui::FontId::proportional(13.0);

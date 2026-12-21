@@ -13,6 +13,7 @@ use rf_formats::formats::{self, Kind, XmlContext, externals_folder};
 use rf_formats::hash::HashIndex;
 
 use crate::exporting::Exporting;
+use crate::map::place_into::Target;
 use crate::settings::Settings;
 use crate::theme::{self, icon};
 
@@ -593,17 +594,38 @@ impl ProjectPane {
         root: Option<&Path>,
     ) {
         let missing = e.path.as_ref().is_some_and(|p| self.missing.contains(p));
+        // Where new objects go: this ymap (its pin on), or an interior placed in it.
+        let into = match e.doc {
+            Some(DocKey::Map(name)) if editor.target == Some(name) => match Target::of(editor) {
+                Target::Interior { interior, .. } => Some(Some(interior)),
+                Target::Map(_) => Some(None),
+                Target::Nowhere => None,
+            },
+            _ => None,
+        };
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             if let Some(DocKey::Map(name)) = e.doc {
-                let target = editor.target == Some(name) && editor.place_interior.is_none();
-                if crate::ui::pin(
-                    ui,
-                    target,
-                    "Where new things go: placed, pasted and painted (Into, in the status bar)",
-                )
-                .clicked()
-                {
+                let (state, tip) = match &into {
+                    Some(None) => (
+                        crate::ui::Pin::On,
+                        "New objects go into this ymap: the ones placed, pasted and painted.\nInto, over the map, \
+                         chooses another ymap or an interior"
+                            .to_owned(),
+                    ),
+                    Some(Some(interior)) => (
+                        crate::ui::Pin::Inside,
+                        format!(
+                            "New objects go into {interior}, an interior placed in this ymap.\nClick to put them in \
+                             this ymap itself"
+                        ),
+                    ),
+                    None => (
+                        crate::ui::Pin::Off,
+                        "Click so that new objects go into this ymap: the ones placed, pasted and painted".to_owned(),
+                    ),
+                };
+                if crate::ui::pin(ui, state, &tip).clicked() {
                     editor.target = Some(name);
                     editor.place_interior = None;
                 }
@@ -614,8 +636,16 @@ impl ProjectPane {
             };
             let key = entry_key(e);
             let name = format!("{}{}", e.name, if e.dirty { "  •" } else { "" });
-            let folder =
+            let mut folder =
                 if missing { "missing: right click to locate it".into() } else { folder_text(root, e.path.as_deref()) };
+            if !missing && let Some(here) = &into {
+                // (short: a long name leaves the note little room)
+                let what = match here {
+                    None => "new objects".to_owned(),
+                    Some(interior) => format!("new objects: {interior}"),
+                };
+                folder = if folder.is_empty() { what } else { format!("{what} · {folder}") };
+            }
             let glyph = if missing { icon::WARNING } else { GROUPS[group_of(&e.name)].3 };
             let row = theme::row(ui, self.selected.contains(&key), glyph, &name, &folder).on_hover_text(tip);
             if row.clicked() {

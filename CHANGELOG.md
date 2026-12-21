@@ -8,6 +8,27 @@ patch for fixes. Each version's section pastes as is into its GitHub release.
 
 ## [Unreleased]
 
+### Added
+- **Where new objects go, over the map**: while you edit the Objects layer,
+  the bar over the map ends with **Into**, whatever the tool. It shows the
+  ymap new objects go into, or the interior and the ymap it's placed in.
+  A click lists the interiors placed in the project's ymaps, then the
+  ymaps. The list scrolls, cuts long names short, and has a search when
+  there are many ymaps (Enter takes the first match). Placed, pasted and painted
+  objects go there.
+- When you place an object in an interior, the note by the mouse also
+  names the room it goes in.
+
+### Fixed
+- Into, in the status bar, opens the same list. With many ymaps it was as
+  tall as the screen, couldn't scroll, and long names spilled out of it.
+- The rows of every list (Project, Go to and the others) cut long names
+  short at their end instead of drawing past it.
+- The pin beside a ymap in Project says what it does. Its tooltip explains
+  it, and the row of the ymap new objects go into says "new objects". When
+  they go into an interior placed in that ymap, the pin is dimmer and the
+  row names the interior.
+
 ## [2.12.2] - 2026-12-19
 
 ### Added

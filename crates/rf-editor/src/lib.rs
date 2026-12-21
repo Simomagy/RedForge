@@ -1654,7 +1654,7 @@ impl Editor {
             return Ok(t);
         }
         Err(if self.maps.values().any(|m| m.in_project && m.exists) {
-            "Choose the ymap new things go in: its circle in the Project pane, or Place in under Objects".into()
+            "Choose where new objects go: Into, over the map, or the pin beside a ymap in Project".into()
         } else {
             "Make a ymap for new things first: New ymap in the Project pane".into()
         })
@@ -1758,6 +1758,17 @@ impl Editor {
             }
         }
         None
+    }
+
+    /// The name of the room of an interior (`instance` places it) that holds
+    /// a point of the world: the one something placed there goes in. None
+    /// outside its rooms. Opens the interior's ytyp.
+    pub fn room_name_at(&mut self, instance: EntityId, at: glam::Vec3) -> Option<String> {
+        let r = self.interior_target(instance).ok()?;
+        let local = Self::to_interior(&r, Placement { position: at, ..Default::default() }).position;
+        let mlo = interior::archetypes(&self.types[&r.ytyp].root).get(r.archetype).and_then(Option::as_ref)?;
+        let room = interior::room_at(mlo, local.into())?;
+        interior::room_names(mlo).into_iter().nth(room)
     }
 
     /// Whether an archetype is the project's: from a ytyp of the project, not

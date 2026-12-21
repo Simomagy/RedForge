@@ -64,10 +64,6 @@ pub fn bar(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
             grass_options(ui, tools);
         }
     });
-    if !erase {
-        ui::divider(ui);
-        crate::map::chrome::into_button(ui, editor);
-    }
 }
 
 /// A popover under a bar's button.

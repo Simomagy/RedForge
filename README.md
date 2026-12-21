@@ -124,7 +124,7 @@ own (on another screen, say). View > Reset layout puts them back.
 | Shift at the start of a gizmo drag | Drag copies (Alt during a drag: ten times slower) |
 | Ctrl+Shift+D | Copy the selection as far again as the last drag (the next fence of a row) |
 | Arrows, Page Up / Down | Move the selection a snap step, or 10 cm (Shift: ten) |
-| Delete, Ctrl+D, Ctrl+X, Ctrl+C, Ctrl+V | Delete, duplicate, cut, copy, paste (where **Into …** in the status bar says: a ymap, or an interior) |
+| Delete, Ctrl+D, Ctrl+X, Ctrl+C, Ctrl+V | Delete, duplicate, cut, copy, paste (where **Into …**, at the end of the bar over the map, says: a ymap, or an interior) |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S, Ctrl+O, Ctrl+E | Save the project's files, open a project, export the RedM resource |
 | Home | Look at the selection |
@@ -165,12 +165,14 @@ their layers); the other helpers are there to see and inspect.
 Find the object in **Assets** (a tab beside Project): the search matches names
 and the ytyps they're in, and the list narrows to props, drawable
 dictionaries, fragments or interiors. Click it, and its model follows the
-mouse on the map; a click places it where **Into …** says, on the tool's
-bar and in the status bar (Q and E turn it, a right click stops). Into also
-lists the interiors placed in your ymaps: what's placed or pasted (Ctrl+V)
-there goes in the interior, in the room it lands in, with the flags the
-game's interior objects have. The note by the mouse says where a click puts
-the object, and warns when that's a ymap but the point is inside one of your
+mouse on the map; a click places it where **Into …** says, at the end of
+the bar over the map (Q and E turn it, a right click stops). Into lists your
+ymaps, with a search when there are many, and the interiors placed in them:
+what's placed or pasted (Ctrl+V) there goes in the interior, in the room it
+lands in, with the flags the game's interior objects have. Into in the
+status bar and the pin beside a ymap in Project choose the same thing. The
+note by the mouse says where a click puts the object (and the room, in an
+interior), and warns when that's a ymap but the point is inside one of your
 interiors. For objects already placed, **Move into interior** (in the
 Selection menu, or the Outliner's right click menu) takes them out of their
 ymap and into an interior around, where they are; the Inspector offers to add

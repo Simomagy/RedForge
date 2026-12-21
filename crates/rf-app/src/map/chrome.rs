@@ -14,7 +14,7 @@ use rf_editor::Editor;
 use super::helpers::Mode;
 use super::navdraw::Kind;
 use super::tools::{ANGLE_SNAPS, MOVE_SNAPS, Tool, Tools};
-use super::{MapView, parse_point};
+use super::{MapView, parse_point, place_into};
 use crate::theme::{self, icon};
 use crate::ui;
 
@@ -187,37 +187,6 @@ pub fn snap_angle(ui: &mut egui::Ui, tools: &mut Tools) {
             ui.selectable_value(&mut tools.snap_angle, v, snap_text(v, "°"));
         }
     });
-}
-
-/// "Into <ymap>": where new things go, a click chooses. On the place tool's
-/// and the brush's bars (the status bar has its own).
-pub fn into_button(ui: &mut egui::Ui, editor: &mut Editor) {
-    let (text, colour) = match editor.place_destination() {
-        Some((name, false)) => (format!("{}  Into {name}.ymap", icon::PUSH_PIN), theme::SOFT),
-        Some((name, true)) => (format!("{}  Into {name}", icon::PUSH_PIN), theme::SOFT),
-        None => (format!("{}  No ymap chosen", icon::PUSH_PIN), theme::WARN_TEXT),
-    };
-    let b = egui::Button::new(RichText::new(text).color(colour))
-        .fill(egui::Color32::TRANSPARENT)
-        .corner_radius(ui::radius(theme::R_CONTROL))
-        .min_size(egui::vec2(0.0, theme::H_FIELD));
-    let r = ui.add(b).on_hover_text("Where new and pasted objects go");
-    into_popover(&r, editor, egui::RectAlign::BOTTOM_START);
-}
-
-/// The list of ymaps and interiors to put new things in, under (or over) a
-/// button.
-pub fn into_popover(button: &egui::Response, editor: &mut Editor, align: egui::RectAlign) {
-    egui::Popup::from_toggle_button_response(button)
-        .frame(ui::popover())
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .align(align)
-        .show(|ui| {
-            ui.set_width(280.0);
-            if crate::objects::into_list(ui, editor) {
-                ui.close();
-            }
-        });
 }
 
 impl MapView {
@@ -484,8 +453,12 @@ fn rail_ui(ui: &mut egui::Ui, tools: &mut Tools) {
     });
 }
 
-/// The tool options bar's content: the tool's options in the layer.
+/// The tool options bar's content: the tool's options in the layer; on the
+/// Objects layer, whatever the tool, where new objects go after them.
 fn options(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
+    let objects = tools.mode == Mode::Entity;
+    // What the picker takes, for the layer's line to leave it.
+    let picker = if objects { place_into::picker_width(ui, editor) } else { 0.0 };
     match (tools.mode, tools.tool) {
         (_, Tool::Brush) => crate::brush::bar(ui, editor, tools),
         (_, Tool::Place) => place_options(ui, editor, tools),
@@ -496,8 +469,15 @@ fn options(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
         (mode, _) => {
             let l = layer(mode);
             ui.label(RichText::new(l.glyph).color(theme::WEAK));
-            ui.add(egui::Label::new(RichText::new(about(mode)).color(theme::SOFT)).truncate());
+            let room = (ui.available_width() - picker).max(60.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Label::new(RichText::new(about(mode)).color(theme::SOFT)).truncate());
+            });
         }
+    }
+    if objects {
+        place_into::picker(ui, editor);
     }
 }
 
@@ -557,8 +537,6 @@ fn place_options(ui: &mut egui::Ui, editor: &mut Editor, tools: &mut Tools) {
     ui::keycap(ui, "Q");
     ui::keycap(ui, "E");
     snap_angle(ui, tools);
-    ui::divider(ui);
-    into_button(ui, editor);
 }
 
 /// Drawing on the navmesh: what the next click does, the corners so far.

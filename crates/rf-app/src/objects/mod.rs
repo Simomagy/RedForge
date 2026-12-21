@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, TextStyle, TextWrapMode, Vec2, WidgetText};
-use rf_editor::Editor;
 use rf_formats::rpf8::{FileRef, LOOSE};
 use rf_game::placements::Placements;
 use rf_game::{Archetype, AssetType};
@@ -1007,45 +1006,6 @@ fn placed(p: &Placements) -> String {
         (true, false) => format!("Placed {times}, in {inside}"),
         (false, _) => format!("Placed {times}, in {outside}"),
     }
-}
-
-/// Where new things go: one of the edited ymaps (pinned in Project), or an
-/// interior placed in one of them (its entities are in its ytyp). The list
-/// under the status bar's and the tool options bar's "Into". Returns whether
-/// one was picked.
-pub fn into_list(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
-    let maps: Vec<(u32, String)> = editor.edited_maps().iter().map(|m| (m.name, m.file_name.clone())).collect();
-    let interiors = editor.placed_interiors();
-    if editor.place_interior.is_some_and(|i| !interiors.iter().any(|(id, _)| *id == i)) {
-        editor.place_interior = None; // (deleted, or its ymap isn't edited any more)
-    }
-    crate::ui::caption(ui, "Where placed, pasted and painted things go");
-    if maps.is_empty() {
-        ui.label(
-            RichText::new("No ymap in the project yet: make one in Project (New ymap)").color(crate::theme::WARN_TEXT),
-        );
-        return false;
-    }
-    let mut picked = false;
-    for (name, file) in &maps {
-        let chosen = editor.place_interior.is_none() && editor.target == Some(*name);
-        if crate::ui::list_row(ui, chosen, icon::MAP_TRIFOLD, &format!("{file}.ymap"), "").clicked() {
-            editor.target = Some(*name);
-            editor.place_interior = None;
-            picked = true;
-        }
-    }
-    if !interiors.is_empty() {
-        crate::ui::caption(ui, "Interiors placed in them (their objects go in their ytyp, by room)");
-        for (id, name) in &interiors {
-            if crate::ui::list_row(ui, editor.place_interior == Some(*id), icon::HOUSE, name, "").clicked() {
-                editor.target = Some(id.node);
-                editor.place_interior = Some(*id);
-                picked = true;
-            }
-        }
-    }
-    picked
 }
 
 /// The pictures' size in pixels: twice the tile's (egui's linear filter then

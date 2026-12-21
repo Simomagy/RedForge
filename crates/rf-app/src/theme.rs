@@ -347,10 +347,20 @@ pub fn row_sensing(ui: &mut egui::Ui, sense: Sense, selected: bool, glyph: &str,
         painter.text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, glyph, font.clone(), colour);
         x += SIZE + 8.0;
     }
-    let shown = painter.text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, name, font, TEXT);
-    if !note.is_empty() {
-        let at = egui::pos2(shown.max.x + 10.0, y);
-        painter.text(at, egui::Align2::LEFT_CENTER, note, FontId::proportional(SIZE - 2.0), WEAK);
+    // The name and the note cut short ("…") at the row's end, the name first.
+    let end = rect.max.x - 6.0;
+    let line = |text: &str, font: FontId, colour: Color32, width: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, colour);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+        painter.layout_job(job)
+    };
+    let shown = line(name, font, TEXT, end - x);
+    let name_end = x + shown.size().x;
+    painter.galley(egui::pos2(x, y - shown.size().y / 2.0), shown, TEXT);
+    let room = end - name_end - 10.0;
+    if !note.is_empty() && room > 24.0 {
+        let note = line(note, FontId::proportional(SIZE - 2.0), WEAK, room);
+        painter.galley(egui::pos2(name_end + 10.0, y - note.size().y / 2.0), note, WEAK);
     }
     resp
 }
